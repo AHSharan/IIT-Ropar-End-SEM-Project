@@ -38,6 +38,8 @@ class PipelineConfig(BaseModel):
     audio_folder: Path = None  # type: ignore
     transcription_folder: Path = None  # type: ignore
     metadata_folder: Path = None  # type: ignore
+    visual_tags_folder: Path = None  # type: ignore
+    final_metadata_folder: Path = None  # type: ignore
     
     def __init__(self, **data):
         super().__init__(**data)
@@ -57,12 +59,47 @@ class PipelineConfig(BaseModel):
         self.audio_folder = self.output_folder / "audio"
         self.transcription_folder = self.output_folder / "transcriptions"
         self.metadata_folder = self.output_folder / "metadata"
+        self.visual_tags_folder = self.output_folder / "visual_tags"
+        self.final_metadata_folder = self.output_folder / "final_metadata"
         
-        # Create directories
-        self.output_folder.mkdir(parents=True, exist_ok=True)
-        self.audio_folder.mkdir(parents=True, exist_ok=True)
-        self.transcription_folder.mkdir(parents=True, exist_ok=True)
-        self.metadata_folder.mkdir(parents=True, exist_ok=True)
+        # Create directories with proper permissions
+        try:
+            self.output_folder.mkdir(parents=True, exist_ok=True)
+            self.audio_folder.mkdir(parents=True, exist_ok=True)
+            self.transcription_folder.mkdir(parents=True, exist_ok=True)
+            self.metadata_folder.mkdir(parents=True, exist_ok=True)
+            self.visual_tags_folder.mkdir(parents=True, exist_ok=True)
+            self.final_metadata_folder.mkdir(parents=True, exist_ok=True)
+            
+            # Create a README in the output folder for documentation
+            readme_path = self.output_folder / "README.md"
+            if not readme_path.exists():
+                readme_content = f"""# {self.project_name} - Processing Output
+
+This folder contains all processed files from the Semantic Montage Engine.
+
+## Structure
+
+- `audio/` - Extracted audio files (.wav)
+- `transcriptions/` - Transcription JSON files with timestamps
+- `metadata/` - Summary files and project metadata
+- `visual_tags/` - Visual embeddings and tags (Step 3)
+- `final_metadata/` - Combined audio + visual metadata for LLM (Step 6)
+
+## Generated
+
+- Created: {Path.cwd()}
+- Input Source: {self.input_folder}
+
+## Safe to Delete
+
+This entire folder can be safely deleted to free up space or start fresh.
+The original video files in the parent directory are never modified.
+"""
+                with open(readme_path, 'w', encoding='utf-8') as f:
+                    f.write(readme_content)
+        except Exception as e:
+            raise RuntimeError(f"Failed to create output directories: {e}")
 
 
 class Config:

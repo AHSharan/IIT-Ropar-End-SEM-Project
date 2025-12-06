@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.panel import Panel
 
 from config import Config, PipelineConfig, WhisperConfig
-from utils import setup_logger
+from utils import setup_logger, validate_disk_space, get_disk_usage_summary
 from pipeline import Step1Ingestion, Step2Transcription
 
 console = Console()
@@ -123,6 +123,9 @@ def main(
         
         Config.set(pipeline_config)
         
+        # Validate disk space (production safety check)
+        validate_disk_space(pipeline_config.input_folder)
+        
         # Display configuration
         _display_config(pipeline_config)
         
@@ -140,6 +143,9 @@ def main(
         
         # Display completion message
         _display_completion(step, step1_results, step2_results)
+        
+        # Show disk usage summary
+        _display_disk_usage(pipeline_config)
         
     except Exception as e:
         logger.error(f"\n❌ Error: {e}", exc_info=verbose)
@@ -197,6 +203,24 @@ def _display_completion(step: int, step1_results: dict, step2_results: dict):
     console.print("  - Step 3: Visual tagging using CLIP (Coming soon)")
     console.print("  - Step 4: Metadata finalization (Coming soon)")
     console.print()
+
+
+def _display_disk_usage(config: PipelineConfig):
+    """Display disk usage summary."""
+    usage = get_disk_usage_summary(config.output_folder)
+    
+    if usage:
+        console.print("\n[bold cyan]💾 Disk Usage:[/bold cyan]")
+        if 'audio' in usage:
+            console.print(f"  Audio files: {usage['audio']}")
+        if 'transcriptions' in usage:
+            console.print(f"  Transcriptions: {usage['transcriptions']}")
+        if 'metadata' in usage:
+            console.print(f"  Metadata: {usage['metadata']}")
+        if 'total' in usage:
+            console.print(f"  [bold]Total: {usage['total']}[/bold]")
+        console.print(f"\n  📁 Location: {config.output_folder}")
+        console.print()
 
 
 if __name__ == '__main__':

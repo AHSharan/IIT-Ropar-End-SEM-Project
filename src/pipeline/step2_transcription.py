@@ -3,7 +3,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 import whisper
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
@@ -19,6 +19,7 @@ class Step2Transcription:
     
     - Iterate through all .wav files
     - Create .json for each file with word timestamps
+    - Use language hints from longer clips to improve detection on short clips
     - Create empty placeholder for visual tagging (to be filled in Step 3)
     """
     
@@ -27,6 +28,8 @@ class Step2Transcription:
         self.model: Optional[whisper.Whisper] = None
         self.audio_files: List[Path] = []
         self.results: Dict[str, Dict] = {}
+        self.detected_language: Optional[str] = None  # Primary language hint
+        self.language_confidence: float = 0.0
     
     def run(self, step1_results: Optional[Dict] = None) -> Dict[str, Dict]:
         """
@@ -48,14 +51,41 @@ class Step2Transcription:
         # 2. Find audio files
         self._find_audio_files(step1_results)
         
-        # 3. Transcribe each audio file
+        # 3. Detect primary language from longer clips (if auto-detecting)
+        if self.config.whisper_config.language is None:
+            self._detect_primary_language(step1_results)
+        else:
+            logger.info(f"Using user-specified language: {self.config.whisper_config.language}")
+        
+        # 4. Transcribe each audio file
         self._transcribe_audio_files(step1_results)
         
-        # 4. Save results summary
+        # 5. Save results summary
         self._save_summary()
         
+        # 6. Report multi-language videos
+        self._report_multilingual_videos()
+        
         logger.info(f"\n✓ Step 2 complete! Transcribed {len(self.results)} audio files")
+        if self.detected_language:
+            logger.info(f"  Primary language detected: {self.detected_language} (confidence: {self.language_confidence:.2f})")
         return self.results
+    
+    def _report_multilingual_videos(self):
+        """Report videos with multiple languages detected."""
+        multilingual = []
+        
+        for file_id, result in self.results.items():
+            if result.get('is_multilingual', False):
+                languages = result.get('detected_languages', [])
+                multilingual.append((file_id, languages))
+        
+        if multilingual:
+            logger.info(f"\n🌍 Multi-language videos detected: {len(multilingual)}")
+            for file_id, languages in multilingual[:5]:  # Show first 5
+                logger.info(f"  • {file_id}: {', '.join(languages)}")
+            if len(multilingual) > 5:
+                logger.info(f"  ... and {len(multilingual) - 5} more")
     
     def _load_whisper_model(self):
         """Load Whisper model."""
@@ -95,6 +125,73 @@ class Step2Transcription:
         
         if not self.audio_files:
             raise ValueError(f"No audio files found in {self.config.audio_folder}")
+    
+    def _detect_primary_language(self, step1_results: Optional[Dict]):
+        """
+        Detect primary language from longer audio clips (>10 seconds).
+        This provides hints for shorter clips where auto-detection is unreliable.
+        
+        Args:
+            step1_results: Optional results from Step 1 with duration metadata
+        """
+        logger.info("\n🔍 Detecting primary language from longer clips...")
+        
+        # Find clips longer than 10 seconds
+        long_clips = []
+        for audio_path in self.audio_files:
+            # Get duration from step1_results if available
+            duration = 0
+            if step1_results:
+                file_id = self._get_file_id(audio_path, step1_results)
+                if file_id in step1_results:
+                    duration = step1_results[file_id].get('duration', 0)
+            
+            if duration >= 10:  # Only use clips >= 10 seconds
+                long_clips.append((audio_path, duration))
+        
+        if not long_clips:
+            logger.info("⚠️  No clips longer than 10s found - language auto-detection may be less accurate")
+            return
+        
+        # Sort by duration (longest first) and analyze top 3-5 clips
+        long_clips.sort(key=lambda x: x[1], reverse=True)
+        clips_to_analyze = min(5, len(long_clips))
+        
+        logger.info(f"Analyzing {clips_to_analyze} longest clip(s) for language hints...")
+        
+        language_votes: Dict[str, float] = {}
+        
+        for audio_path, duration in long_clips[:clips_to_analyze]:
+            try:
+                # Use Whisper's detect_language function (faster than full transcription)
+                audio = whisper.load_audio(str(audio_path))
+                audio = whisper.pad_or_trim(audio)
+                
+                # Make log-Mel spectrogram
+                mel = whisper.log_mel_spectrogram(audio).to(self.model.device)
+                
+                # Detect language
+                _, probs = self.model.detect_language(mel)
+                detected_lang = max(probs, key=probs.get)
+                confidence = probs[detected_lang]
+                
+                # Weight by confidence
+                language_votes[detected_lang] = language_votes.get(detected_lang, 0) + confidence
+                
+                logger.debug(f"  {audio_path.name} ({duration:.1f}s): {detected_lang} ({confidence:.2f})")
+                
+            except Exception as e:
+                logger.debug(f"  ✗ Failed to detect language for {audio_path.name}: {e}")
+        
+        if language_votes:
+            # Get most common language
+            self.detected_language = max(language_votes, key=language_votes.get)
+            self.language_confidence = language_votes[self.detected_language] / clips_to_analyze
+            
+            logger.info(f"✓ Primary language detected: {self.detected_language} (confidence: {self.language_confidence:.2f})")
+            logger.info(f"  This will be used as a hint for shorter clips")
+        else:
+            logger.info("⚠️  Could not detect primary language")
     
     def _transcribe_audio_files(self, step1_results: Optional[Dict]):
         """Transcribe all audio files."""
@@ -164,17 +261,35 @@ class Step2Transcription:
             with open(json_path, 'r', encoding='utf-8') as f:
                 return json.load(f)
         
+        # Determine language strategy
+        # For multi-language videos: Use auto-detect (language=None) to let Whisper handle it
+        # For single-language hints: Use detected primary language as a soft hint
+        # Priority: user-specified > auto-detect (to handle multilingual) > detected hint (fallback)
+        
+        if self.config.whisper_config.language:
+            # User explicitly specified language - use it
+            language_to_use = self.config.whisper_config.language
+        elif self.detected_language and self.language_confidence > 0.7:
+            # High confidence in primary language - use as hint for short clips
+            language_to_use = self.detected_language
+        else:
+            # Low confidence or no detection - let Whisper auto-detect per segment
+            language_to_use = None
+        
         # Transcribe using Whisper
+        if self.model is None:
+            raise RuntimeError("Whisper model not loaded")
+            
         result = self.model.transcribe(
             str(audio_path),
-            language=self.config.whisper_config.language,
+            language=language_to_use,
             task=self.config.whisper_config.task,
             word_timestamps=self.config.whisper_config.word_timestamps,
             verbose=False
         )
         
         # Format result
-        formatted_result = self._format_transcription(result, audio_path, file_id)
+        formatted_result = self._format_transcription(result, audio_path, file_id, language_to_use)
         
         # Save to JSON
         with open(json_path, 'w', encoding='utf-8') as f:
@@ -182,7 +297,7 @@ class Step2Transcription:
         
         return formatted_result
     
-    def _format_transcription(self, whisper_result: Dict, audio_path: Path, file_id: str) -> Dict:
+    def _format_transcription(self, whisper_result: Dict, audio_path: Path, file_id: str, language_hint: Optional[str] = None) -> Dict:
         """
         Format Whisper transcription result.
         
@@ -190,11 +305,13 @@ class Step2Transcription:
             whisper_result: Raw Whisper output
             audio_path: Path to audio file
             file_id: Unique file identifier
+            language_hint: Optional language hint used for transcription
             
         Returns:
             Formatted transcription dictionary
         """
         segments = []
+        detected_languages = set()
         
         for segment in whisper_result.get('segments', []):
             segment_data = {
@@ -203,6 +320,11 @@ class Step2Transcription:
                 'end': segment['end'],
                 'text': segment['text'].strip(),
             }
+            
+            # Track language per segment if available (for multilingual detection)
+            if 'language' in segment:
+                segment_data['language'] = segment['language']
+                detected_languages.add(segment['language'])
             
             # Add word-level timestamps if available
             if 'words' in segment:
@@ -217,14 +339,21 @@ class Step2Transcription:
             
             segments.append(segment_data)
         
+        detected_lang = whisper_result.get('language', 'unknown')
+        is_multilingual = len(detected_languages) > 1
+        
         return {
             'file_id': file_id,
             'audio_path': str(audio_path.absolute()),
-            'language': whisper_result.get('language', 'unknown'),
+            'language': detected_lang,
+            'is_multilingual': is_multilingual,
+            'detected_languages': sorted(list(detected_languages)) if detected_languages else [detected_lang],
+            'language_hint_used': language_hint,
             'duration': whisper_result.get('duration', 0),
             'text': whisper_result.get('text', '').strip(),
             'segments': segments,
             'visual_tags': {},  # Placeholder for Step 3
+            'note': 'Visual context in Step 6 will help resolve any language ambiguities'
         }
     
     def _save_summary(self):
@@ -238,7 +367,11 @@ class Step2Transcription:
             'audio_folder': str(self.config.audio_folder),
             'transcription_folder': str(self.config.transcription_folder),
             'metadata_folder': str(self.config.metadata_folder),
+            'visual_tags_folder': str(self.config.visual_tags_folder),
+            'final_metadata_folder': str(self.config.final_metadata_folder),
             'whisper_model': self.config.whisper_config.model_size,
+            'primary_language_detected': self.detected_language,
+            'language_confidence': self.language_confidence,
             'total_transcriptions': len(self.results),
             'results': self.results,
         }

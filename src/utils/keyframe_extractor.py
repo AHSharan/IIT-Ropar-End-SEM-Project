@@ -22,7 +22,8 @@ class KeyframeExtractor:
         max_frames: int = 25,
         adaptive_mode: bool = True,
         motion_check_fps: float = 4.0,
-        scene_debounce_duration: float = 0.5
+        scene_debounce_duration: float = 0.5,
+        static_interval: float = 2.0
     ):
         """
         Initialize keyframe extractor with adaptive sampling.
@@ -37,6 +38,7 @@ class KeyframeExtractor:
             adaptive_mode: Use motion-adaptive sampling instead of fixed intervals
             motion_check_fps: FPS for motion checking (lower = faster, e.g., 4 FPS)
             scene_debounce_duration: Seconds to persist before confirming scene change
+            static_interval: Mandatory frame extraction every N seconds (e.g., 2.0s)
         """
         self.interval_fps = interval_fps
         self.scene_threshold = scene_threshold
@@ -47,6 +49,7 @@ class KeyframeExtractor:
         self.adaptive_mode = adaptive_mode
         self.motion_check_fps = motion_check_fps
         self.scene_debounce_duration = scene_debounce_duration
+        self.static_interval = static_interval
         
         # Initialize face cascade once (reused across all frames)
         try:
@@ -85,7 +88,16 @@ class KeyframeExtractor:
             # Adaptive: Extract based on motion and scene changes together
             logger.info(f"  → Using adaptive motion-based sampling...")
             keyframe_timestamps, scene_changes = self._adaptive_keyframe_extraction(video_path)
-            logger.info(f"  → Found {len(keyframe_timestamps)} keyframes ({len(scene_changes)} scene changes)")
+            
+            # Add mandatory static interval frames (every 2s)
+            static_timestamps = self._get_static_interval_timestamps(video_path)
+            logger.info(f"  → Adding {len(static_timestamps)} static interval frames (every {self.static_interval}s)")
+            
+            # Merge adaptive + static timestamps
+            all_timestamps = sorted(set(keyframe_timestamps + static_timestamps))
+            keyframe_timestamps = all_timestamps
+            
+            logger.info(f"  → Found {len(keyframe_timestamps)} total keyframes ({len(scene_changes)} scene changes)")
         else:
             # Legacy: Fixed interval + scene detection
             interval_timestamps = self._get_interval_timestamps(video_path)
@@ -145,6 +157,35 @@ class KeyframeExtractor:
         while t < duration:
             timestamps.append(t)
             t += interval
+        
+        return timestamps
+    
+    def _get_static_interval_timestamps(self, video_path: Path) -> List[float]:
+        """
+        Get timestamps at mandatory static intervals (e.g., every 2 seconds).
+        Ensures comprehensive coverage regardless of motion/scene changes.
+        
+        Args:
+            video_path: Path to video file
+            
+        Returns:
+            List of timestamps at regular intervals
+        """
+        cap = cv2.VideoCapture(str(video_path))
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        duration = total_frames / fps if fps > 0 else 0
+        cap.release()
+        
+        if duration == 0:
+            return []
+        
+        # Generate timestamps at static_interval (e.g., 0s, 2s, 4s, 6s, ...)
+        timestamps = []
+        t = 0.0
+        while t < duration:
+            timestamps.append(t)
+            t += self.static_interval
         
         return timestamps
     

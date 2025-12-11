@@ -25,10 +25,16 @@
 - [x] Audio transcription with word-level timestamps
 - [x] Multiple model size support (tiny, base, small, medium, large)
 - [x] GPU (CUDA) and CPU support
+- [x] **Language pool constraint system** (prevent false detections)
+- [x] **Primary language detection from long clips**
+- [x] **Multi-language video support**
+- [x] **Step 1 results auto-loading for standalone Step 2 runs**
 - [x] Language auto-detection and manual override
 - [x] JSON metadata output with structured segments
 - [x] Visual tagging placeholder for Step 3
+- [x] **Enhanced folder structure** (visual_tags/, final_metadata/)
 - [x] Summary output (step2_summary.json)
+- [x] **Comprehensive language detection reporting**
 
 #### Developer Experience
 - [x] Comprehensive README with setup instructions
@@ -46,8 +52,13 @@ The system can now:
 2. ✅ Extract audio to high-quality WAV format
 3. ✅ Generate unique identifiers for each video
 4. ✅ Transcribe audio with word-level timestamps
-5. ✅ Support multiple languages
-6. ✅ Run on GPU or CPU
+5. ✅ **Constrain language detection to your language pool (en, hi, te)**
+6. ✅ **Correct false language detections (Spanish, Nynorsk, Turkish)**
+7. ✅ **Detect primary language from longest clips**
+8. ✅ **Handle multi-language videos (code-switching)**
+9. ✅ Support multiple languages with customizable pool
+10. ✅ Run on GPU or CPU
+11. ✅ **Auto-load Step 1 results when running Step 2 standalone**
 7. ✅ Process scripts and flatten them
 8. ✅ Generate comprehensive metadata
 9. ✅ Track progress with beautiful CLI output

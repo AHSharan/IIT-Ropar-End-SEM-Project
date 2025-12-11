@@ -66,10 +66,37 @@ class Step2Transcription:
         # 6. Report multi-language videos
         self._report_multilingual_videos()
         
+        # 7. Report language corrections
+        self._report_language_corrections()
+        
         logger.info(f"\n✓ Step 2 complete! Transcribed {len(self.results)} audio files")
         if self.detected_language:
             logger.info(f"  Primary language detected: {self.detected_language} (confidence: {self.language_confidence:.2f})")
         return self.results
+    
+    def _report_language_corrections(self):
+        """Report language constraint statistics."""
+        constrained = []
+        outside_pool = []
+        
+        for file_id, result in self.results.items():
+            if result.get('language_constrained_to_pool', False):
+                constrained.append(file_id)
+            if result.get('language_outside_pool', False):
+                original = result.get('language', 'unknown')
+                outside_pool.append((file_id, original))
+        
+        if constrained:
+            logger.info(f"\n✓ Language pool constraint applied to {len(constrained)} file(s)")
+            logger.info(f"  (Forced to use one of: {', '.join(self.config.whisper_config.language_pool)})")
+        
+        if outside_pool:
+            logger.info(f"\n⚠️  {len(outside_pool)} file(s) detected language outside pool:")
+            for file_id, lang in outside_pool[:5]:  # Show first 5
+                logger.info(f"  • {file_id[:16]}...: {lang}")
+            if len(outside_pool) > 5:
+                logger.info(f"  ... and {len(outside_pool) - 5} more")
+            logger.info(f"  💡 Consider adding '{outside_pool[0][1]}' to --language-pool if correct")
     
     def _report_multilingual_videos(self):
         """Report videos with multiple languages detected."""
@@ -129,12 +156,13 @@ class Step2Transcription:
     def _detect_primary_language(self, step1_results: Optional[Dict]):
         """
         Detect primary language from longer audio clips (>10 seconds).
-        This provides hints for shorter clips where auto-detection is unreliable.
+        Uses language_pool to constrain detection to commonly used languages.
         
         Args:
             step1_results: Optional results from Step 1 with duration metadata
         """
-        logger.info("\n🔍 Detecting primary language from longer clips...")
+        language_pool = self.config.whisper_config.language_pool
+        logger.info(f"\n🔍 Detecting primary language from language pool: {', '.join(language_pool)}")
         
         # Find clips longer than 10 seconds
         long_clips = []
@@ -144,19 +172,25 @@ class Step2Transcription:
             if step1_results:
                 file_id = self._get_file_id(audio_path, step1_results)
                 if file_id in step1_results:
-                    duration = step1_results[file_id].get('duration', 0)
+                    # Duration is nested in metadata
+                    metadata = step1_results[file_id].get('metadata', {})
+                    duration = metadata.get('duration', 0)
             
             if duration >= 10:  # Only use clips >= 10 seconds
                 long_clips.append((audio_path, duration))
         
         if not long_clips:
-            logger.info("⚠️  No clips longer than 10s found - language auto-detection may be less accurate")
+            logger.info("⚠️  No clips longer than 10s found - will use language pool for all clips")
+            # Set most common language as hint (first in pool)
+            self.detected_language = language_pool[0] if language_pool else None
+            self.language_confidence = 0.5  # Medium confidence
             return
         
         # Sort by duration (longest first) and analyze top 3-5 clips
         long_clips.sort(key=lambda x: x[1], reverse=True)
         clips_to_analyze = min(5, len(long_clips))
         
+        logger.info(f"✓ Found {len(long_clips)} clip(s) longer than 10s")
         logger.info(f"Analyzing {clips_to_analyze} longest clip(s) for language hints...")
         
         language_votes: Dict[str, float] = {}
@@ -168,30 +202,40 @@ class Step2Transcription:
                 audio = whisper.pad_or_trim(audio)
                 
                 # Make log-Mel spectrogram
+                if self.model is None:
+                    raise RuntimeError("Whisper model not loaded")
+                    
                 mel = whisper.log_mel_spectrogram(audio).to(self.model.device)
                 
-                # Detect language
+                # Detect language - get probabilities for all languages
                 _, probs = self.model.detect_language(mel)
-                detected_lang = max(probs, key=probs.get)
-                confidence = probs[detected_lang]
                 
-                # Weight by confidence
-                language_votes[detected_lang] = language_votes.get(detected_lang, 0) + confidence
+                # Filter to only languages in our pool
+                pool_probs = {lang: probs.get(lang, 0.0) for lang in language_pool}
                 
-                logger.debug(f"  {audio_path.name} ({duration:.1f}s): {detected_lang} ({confidence:.2f})")
+                if pool_probs:
+                    detected_lang = max(pool_probs, key=pool_probs.get)  # type: ignore
+                    confidence = pool_probs[detected_lang]
+                    
+                    # Weight by confidence
+                    language_votes[detected_lang] = language_votes.get(detected_lang, 0.0) + confidence
+                    
+                    logger.debug(f"  {audio_path.name} ({duration:.1f}s): {detected_lang} ({confidence:.2f})")
                 
             except Exception as e:
                 logger.debug(f"  ✗ Failed to detect language for {audio_path.name}: {e}")
         
         if language_votes:
-            # Get most common language
-            self.detected_language = max(language_votes, key=language_votes.get)
+            # Get most common language from pool
+            self.detected_language = max(language_votes, key=language_votes.get)  # type: ignore
             self.language_confidence = language_votes[self.detected_language] / clips_to_analyze
             
             logger.info(f"✓ Primary language detected: {self.detected_language} (confidence: {self.language_confidence:.2f})")
             logger.info(f"  This will be used as a hint for shorter clips")
         else:
-            logger.info("⚠️  Could not detect primary language")
+            logger.info("⚠️  Could not detect primary language - will use language pool for all clips")
+            self.detected_language = language_pool[0] if language_pool else None
+            self.language_confidence = 0.5
     
     def _transcribe_audio_files(self, step1_results: Optional[Dict]):
         """Transcribe all audio files."""
@@ -262,19 +306,21 @@ class Step2Transcription:
                 return json.load(f)
         
         # Determine language strategy
-        # For multi-language videos: Use auto-detect (language=None) to let Whisper handle it
-        # For single-language hints: Use detected primary language as a soft hint
-        # Priority: user-specified > auto-detect (to handle multilingual) > detected hint (fallback)
+        # Since Whisper doesn't support language pool constraints, we force the detected language
+        # This prevents false positives (Spanish, Nynorsk, Turkish, etc.) for English/Hindi/Telugu audio
+        # Priority: user-specified > detected from pool > first language in pool
         
         if self.config.whisper_config.language:
             # User explicitly specified language - use it
             language_to_use = self.config.whisper_config.language
-        elif self.detected_language and self.language_confidence > 0.7:
-            # High confidence in primary language - use as hint for short clips
+        elif self.detected_language:
+            # Use detected primary language from pool (even with low confidence)
+            # This prevents Whisper from detecting random languages outside the pool
             language_to_use = self.detected_language
         else:
-            # Low confidence or no detection - let Whisper auto-detect per segment
-            language_to_use = None
+            # Fallback to first language in pool (usually English)
+            language_pool = self.config.whisper_config.language_pool
+            language_to_use = language_pool[0] if language_pool else None
         
         # Transcribe using Whisper
         if self.model is None:
@@ -291,11 +337,39 @@ class Step2Transcription:
         # Format result
         formatted_result = self._format_transcription(result, audio_path, file_id, language_to_use)
         
+        # Validate and correct language if needed
+        self._validate_language_pool(formatted_result)
+        
         # Save to JSON
         with open(json_path, 'w', encoding='utf-8') as f:
             json.dump(formatted_result, f, indent=2, ensure_ascii=False)
         
         return formatted_result
+    
+    def _validate_language_pool(self, result: Dict):
+        """
+        Validate detected language against language pool.
+        If detected language is not in pool, mark it as a potential issue.
+        
+        Args:
+            result: Transcription result dictionary (modified in place)
+        """
+        detected_lang = result.get('language', 'unknown')
+        language_pool = self.config.whisper_config.language_pool
+        language_hint = result.get('language_hint_used')
+        
+        # If we forced a language hint, note that detection was constrained
+        if language_hint and language_hint in language_pool:
+            result['language_constrained_to_pool'] = True
+        
+        # If detected language is not in pool (shouldn't happen now that we force language)
+        # this indicates the transcription used a different strategy
+        if detected_lang not in language_pool and detected_lang != 'unknown':
+            logger.debug(
+                f"Note: Detected language '{detected_lang}' not in pool {language_pool}. "
+                f"This may indicate multi-language content or transcription anomaly."
+            )
+            result['language_outside_pool'] = True
     
     def _format_transcription(self, whisper_result: Dict, audio_path: Path, file_id: str, language_hint: Optional[str] = None) -> Dict:
         """

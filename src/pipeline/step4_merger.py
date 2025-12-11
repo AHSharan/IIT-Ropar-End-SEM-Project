@@ -231,11 +231,11 @@ class Step4Merger:
         end: float
     ) -> Dict[str, Any]:
         """
-        Aggregate multiple visual frames into a compressed summary.
-        Preserves all critical visual information while reducing token count.
+        Aggregate multiple Qwen2-VL frame analyses into a compressed summary.
+        Combines rich VLM data while reducing token count.
         
         Args:
-            visual_timeline: List of visual frame entries
+            visual_timeline: List of Qwen2-VL frame entries
             start: Start time in seconds
             end: End time in seconds
             
@@ -252,45 +252,70 @@ class Step4Merger:
             return {
                 "has_person": False,
                 "has_face": False,
-                "primary_tags": [],
-                "expressions": [],
-                "actions": [],
+                "objects": [],
+                "scene_type": "unknown",
+                "activity": "",
+                "dominant_mood": "",
                 "quality": {},
                 "frame_count": 0
             }
         
-        # Collect all tags by category
+        # Aggregate data from Qwen2-VL frames
         from collections import Counter
-        all_tags = []
+        
+        # Collect objects across frames
+        all_objects = []
+        all_activities = []
+        all_moods = []
         expressions = []
         actions = []
+        locations = []
         
         for frame in frames:
-            tags = frame.get("tags", [])
-            for tag in tags:
-                label = tag.get("label", "")
-                category = tag.get("category", "")
-                
-                all_tags.append(label)
-                
-                # Separate expressions and actions for LLM analysis
-                if category == "expressions":
-                    expressions.append(label)
-                elif category == "actions":
-                    actions.append(label)
+            # Objects
+            objects = frame.get("objects", [])
+            all_objects.extend(objects)
+            
+            # Activities
+            activity = frame.get("activity", "")
+            if activity:
+                all_activities.append(activity)
+            
+            # Mood
+            mood = frame.get("mood", "")
+            if mood:
+                all_moods.append(mood)
+            
+            # People data
+            people = frame.get("people", {})
+            if people:
+                expressions.extend(people.get("expressions", []))
+                actions.extend(people.get("actions", []))
+            
+            # Scene
+            scene = frame.get("scene", {})
+            if scene:
+                location = scene.get("location_type", "")
+                if location:
+                    locations.append(location)
         
-        # Get top 5 most common tags overall
-        tag_counts = Counter(all_tags)
-        primary_tags = [tag for tag, _ in tag_counts.most_common(5)]
-        
-        # Get most common expression and action
+        # Get most common items
+        object_counts = Counter(all_objects)
+        mood_counts = Counter(all_moods)
+        location_counts = Counter(locations)
         expr_counts = Counter(expressions)
         action_counts = Counter(actions)
         
+        # Top 5 objects
+        primary_objects = [obj for obj, _ in object_counts.most_common(5)]
+        
+        # Most common mood, location, expression, action
+        dominant_mood = mood_counts.most_common(1)[0][0] if mood_counts else ""
+        scene_type = location_counts.most_common(1)[0][0] if location_counts else "unknown"
         dominant_expression = expr_counts.most_common(1)[0][0] if expr_counts else None
         dominant_action = action_counts.most_common(1)[0][0] if action_counts else None
         
-        # Aggregate technical quality metrics
+        # Technical quality metrics (averaged)
         brightness_values = [
             f.get("technical", {}).get("brightness", 0) 
             for f in frames 
@@ -303,17 +328,23 @@ class Step4Merger:
             if f.get("technical", {}).get("blur_score")
         ]
         
-        # Compress to summary
+        # Most representative activity (first non-empty)
+        representative_activity = next((a for a in all_activities if a), "")
+        
+        # Compress to summary with Qwen2-VL rich data
         return {
             "has_person": any(f.get("has_person", False) for f in frames),
-            "has_face": any(f.get("technical", {}).get("has_face", False) for f in frames),
+            "has_face": any(f.get("has_face", False) for f in frames),
             "face_count": max((f.get("technical", {}).get("face_count", 0) for f in frames), default=0),
             
-            # Visual description
-            "primary_tags": primary_tags,  # Top 5 tags
-            "dominant_expression": dominant_expression,  # Most common emotion
-            "dominant_action": dominant_action,  # Most common action
-            "shot_type": frames[0].get("shot_type") if frames else None,
+            # Rich visual description from VLM
+            "objects": primary_objects,  # Top 5 objects
+            "scene_type": scene_type,  # Most common location
+            "activity": representative_activity,  # What's happening
+            "dominant_mood": dominant_mood,  # Overall emotional tone
+            "dominant_expression": dominant_expression,  # Most common facial expression
+            "dominant_action": dominant_action,  # Most common physical action
+            "shot_type": frames[0].get("shot_type", "unknown") if frames else "unknown",
             
             # Technical quality (averaged)
             "quality": {

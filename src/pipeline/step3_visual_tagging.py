@@ -1,4 +1,4 @@
-"""Step 3: Visual Tagging Pipeline - Extract keyframes and analyze with CLIP."""
+"""Step 3: Visual Tagging Pipeline - Extract keyframes and analyze with Qwen2-VL."""
 
 import json
 import logging
@@ -8,13 +8,13 @@ import shutil
 
 from config import Config, PipelineConfig
 from utils.keyframe_extractor import KeyframeExtractor
-from vision.clip_analyzer import CLIPAnalyzer
+from vision.qwen2vl_analyzer import Qwen2VLAnalyzer
 
 logger = logging.getLogger(__name__)
 
 
 class Step3VisualTagging:
-    """Step 3: Extract keyframes and generate visual tags using CLIP + OpenCV."""
+    """Step 3: Extract keyframes and generate visual tags using Qwen2-VL."""
     
     def __init__(self, config: PipelineConfig):
         """Initialize visual tagging pipeline."""
@@ -29,17 +29,16 @@ class Step3VisualTagging:
             max_frames=kf_config.max_frames_per_video
         )
         
-        # Initialize CLIP analyzer
+        # Initialize Qwen2-VL analyzer
         # Force CPU if CUDA not available
         import torch
         device = config.whisper_config.device
         if device == 'cuda' and not torch.cuda.is_available():
             device = 'cpu'
-            logger.warning("CUDA not available, using CPU for CLIP")
+            logger.warning("CUDA not available, using CPU for Qwen2-VL")
         
-        self.analyzer = CLIPAnalyzer(
-            categories=kf_config.categories,
-            confidence_threshold=kf_config.confidence_threshold,
+        self.analyzer = Qwen2VLAnalyzer(
+            model_name="Qwen/Qwen2-VL-2B-Instruct",
             device=device
         )
         
@@ -163,49 +162,51 @@ class Step3VisualTagging:
                     'error': 'no_keyframes_extracted'
                 }
             
-            # Step 2: Analyze with CLIP
-            logger.info("Step 3.2: Analyzing frames with CLIP...")
+            # Step 2: Analyze with Qwen2-VL
+            logger.info("Step 3.2: Analyzing frames with Qwen2-VL...")
             frame_paths = [Path(kf['path']) for kf in keyframes]
             logger.debug(f"Frame paths count: {len(frame_paths)}")
             
-            clip_results = self.analyzer.analyze_batch(frame_paths)
-            logger.info(f"CLIP analysis complete: {len(clip_results)} results")
-            logger.debug(f"First CLIP result sample: {clip_results[0] if clip_results else 'None'}")
+            vlm_results = self.analyzer.analyze_batch(frame_paths)
+            logger.info(f"Qwen2-VL analysis complete: {len(vlm_results)} results")
+            logger.debug(f"First VLM result sample: {vlm_results[0] if vlm_results else 'None'}")
             
             # Step 3: Combine results
             logger.info("Step 3.3: Combining results...")
             timeline = []
-            for idx, (keyframe, clip_result) in enumerate(zip(keyframes, clip_results)):
+            for idx, (keyframe, vlm_result) in enumerate(zip(keyframes, vlm_results)):
                 logger.debug(f"Processing frame {idx+1}/{len(keyframes)}")
                 
-                # Limit tags to top N most confident
-                top_tags = clip_result['tags'][:self.config.keyframe_config.max_tags_per_frame]
-                
+                # Extract structured data from Qwen2-VL
                 timeline_entry = {
-                    'timestamp': float(keyframe['timestamp']),  # Ensure native float
-                    'frame_type': str(keyframe['type']),  # Ensure native string
+                    'timestamp': float(keyframe['timestamp']),
+                    'frame_type': str(keyframe['type']),
                     
-                    # CLIP semantic analysis (limited tags only)
-                    'tags': top_tags,
-                    'scene_description': self.analyzer.generate_scene_description(top_tags),
-                    
-                    # Derived semantic info
-                    'shot_type': str(self.analyzer.determine_shot_type(top_tags)),
-                    'has_person': bool(self.analyzer.check_person_visible(top_tags)),
-                    'speaker_visible': bool(self.analyzer.check_speaker_visible(top_tags)),
+                    # Rich semantic analysis from VLM
+                    'objects': vlm_result.get('objects', []),
+                    'people': vlm_result.get('people', {}),
+                    'scene': vlm_result.get('scene', {}),
+                    'activity': vlm_result.get('activity', ''),
+                    'camera': vlm_result.get('camera', {}),
+                    'mood': vlm_result.get('mood', ''),
+                    'text_visible': vlm_result.get('text_visible', []),
                     
                     # OpenCV technical analysis
                     'technical': keyframe['technical'],
                     
-                    # LLM placeholders (to be filled in Step 6)
+                    # Quality notes from VLM
+                    'quality_notes': vlm_result.get('quality_notes', ''),
+                    
+                    # Derived flags for compatibility
+                    'has_person': vlm_result.get('people', {}).get('visible', False),
+                    'has_face': vlm_result.get('people', {}).get('faces_visible', 0) > 0,
+                    'shot_type': vlm_result.get('camera', {}).get('shot_type', 'unknown'),
+                    
+                    # LLM placeholders (to be filled in Step 5)
                     'roll_type': '',  # 'a-roll' or 'b-roll'
                     'importance_score': None,  # 0.0 - 1.0
                     'keep_in_edit': None  # True/False
                 }
-                
-                # Optionally include embeddings (disabled by default - makes files huge)
-                if self.config.keyframe_config.save_embeddings:
-                    timeline_entry['embedding'] = clip_result['embedding']
                 
                 timeline.append(timeline_entry)
             

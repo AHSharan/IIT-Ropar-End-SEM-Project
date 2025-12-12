@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, Optional
 import shutil
 from tqdm import tqdm
+import torch
 
 from config import Config, PipelineConfig
 from utils.keyframe_extractor import KeyframeExtractor
@@ -126,6 +127,10 @@ class Step3VisualTagging:
                         success_count += 1
                     else:
                         error_count += 1
+                    
+                    # Force garbage collection and CUDA cache cleanup after each video
+                    if self.analyzer is not None and torch.cuda.is_available():
+                        torch.cuda.empty_cache()
                     
                     pbar.update(1)
                         
@@ -294,8 +299,8 @@ class Step3VisualTagging:
                 }
                 frame_contexts.append(frame_ctx)
             
-            # Use 2-3 parallel workers for GPU (balances speed vs memory)
-            max_workers = 2 if len(frame_paths) < 20 else 3
+            # TEMP: Use 1 worker - ThreadPoolExecutor + GPU has GIL issues causing 75s/frame slowdown
+            max_workers = 1
             vlm_results = self.analyzer.analyze_batch(
                 frame_paths, 
                 max_workers=max_workers,
@@ -376,8 +381,8 @@ class Step3VisualTagging:
                 }
                 frame_contexts.append(frame_ctx)
             
-            # Use 2-3 parallel workers for GPU (balances speed vs memory)
-            max_workers = 2 if len(frame_paths) < 20 else 3
+            # TEMP: Use 1 worker - ThreadPoolExecutor + GPU has GIL issues causing 75s/frame slowdown
+            max_workers = 1
             vlm_results = self.analyzer.analyze_batch(
                 frame_paths, 
                 max_workers=max_workers,
@@ -424,28 +429,20 @@ class Step3VisualTagging:
                 'frame_type': str(keyframe['type']),
                 
                 # Rich semantic analysis from VLM
-                'objects': vlm_result.get('objects', []),
+                'description': vlm_result.get('description', ''),
                 'people': vlm_result.get('people', {}),
                 'scene': vlm_result.get('scene', {}),
-                'activity': vlm_result.get('activity', ''),
                 'camera': vlm_result.get('camera', {}),
                 'mood': vlm_result.get('mood', ''),
-                'text_visible': vlm_result.get('text_visible', []),
+                'text_content': vlm_result.get('text_content', {}),
                 
                 # OpenCV technical analysis
                 'technical': keyframe['technical'],
                 
-                # Quality notes from VLM
-                'quality_notes': vlm_result.get('quality_notes', ''),
-                
-                # Derived flags for compatibility
-                'has_person': vlm_result.get('people', {}).get('visible', False),
-                'has_face': vlm_result.get('people', {}).get('faces_visible', 0) > 0,
+                # Shot type extracted for convenience
                 'shot_type': vlm_result.get('camera', {}).get('shot_type', 'unknown'),
                 
-                # LLM placeholders (to be filled in Step 5)
-                'roll_type': '',  # 'a-roll' or 'b-roll'
-                'importance_score': None,  # 0.0 - 1.0
+                # LLM placeholder (to be filled in Step 5)
                 'keep_in_edit': None  # True/False
             }
             
@@ -459,7 +456,6 @@ class Step3VisualTagging:
         visual_tags = {
             'video_id': str(video_id),
             'video_path': str(video_path),
-            'duration': duration,
             'total_keyframes': int(len(keyframes)),
             'analysis_model': 'Qwen2-VL-2B-Instruct + OpenCV',
             'timeline': timeline

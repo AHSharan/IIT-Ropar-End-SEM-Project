@@ -1,12 +1,16 @@
 """Qwen2-VL-based visual analysis for rich scene understanding."""
 
+import os
 import torch
 import json
 import logging
 from pathlib import Path
 from typing import List, Dict, Optional, Union
 from PIL import Image
-from transformers import Qwen2VLForConditionalGeneration, AutoProcessor
+# Disable torchvision NMS registration when the backend kernel is missing (CPU-only builds)
+os.environ.setdefault("TORCHVISION_DISABLE_NMS_BACKEND", "1")
+
+from transformers import Qwen2VLForConditionalGeneration, AutoProcessor, BitsAndBytesConfig
 from qwen_vl_utils import process_vision_info
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
@@ -24,7 +28,8 @@ class Qwen2VLAnalyzer:
         self,
         model_name: str = "Qwen/Qwen2-VL-2B-Instruct",
         device: str = "cuda",
-        confidence_threshold: float = 0.7
+        confidence_threshold: float = 0.7,
+        use_quantization: bool = True
     ):
         """
         Initialize Qwen2-VL analyzer.
@@ -33,19 +38,46 @@ class Qwen2VLAnalyzer:
             model_name: HuggingFace model ID (default: 2B instruct model)
             device: 'cuda' or 'cpu'
             confidence_threshold: Minimum confidence for detections (not used currently)
+            use_quantization: Use 4-bit quantization to reduce memory (recommended)
         """
         self.device = device if torch.cuda.is_available() else "cpu"
         if self.device == "cpu" and device == "cuda":
             logger.warning("CUDA requested but not available, falling back to CPU")
         
         logger.info(f"Loading Qwen2-VL model: {model_name} on {self.device}")
+        if use_quantization and self.device == "cuda":
+            logger.info("Using 4-bit quantization (reduces memory by ~75%)")
         
         # Load model and processor
-        self.model = Qwen2VLForConditionalGeneration.from_pretrained(
-            model_name,
-            torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
-            device_map="auto" if self.device == "cuda" else None
-        )
+        if self.device == "cuda":
+            if use_quantization:
+                # 4-bit quantization: Reduces memory from ~8GB to ~2GB
+                quantization_config = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_use_double_quant=True,
+                    bnb_4bit_quant_type="nf4"
+                )
+                
+                self.model = Qwen2VLForConditionalGeneration.from_pretrained(
+                    model_name,
+                    quantization_config=quantization_config,
+                    device_map="auto",
+                    low_cpu_mem_usage=True
+                )
+            else:
+                # For GPU: Use device_map for efficient memory management
+                self.model = Qwen2VLForConditionalGeneration.from_pretrained(
+                    model_name,
+                    torch_dtype=torch.float16,
+                    device_map="auto"
+                )
+        else:
+            # For CPU: Load normally
+            self.model = Qwen2VLForConditionalGeneration.from_pretrained(
+                model_name,
+                torch_dtype=torch.float32
+            )
         
         self.processor = AutoProcessor.from_pretrained(model_name)
         
@@ -59,44 +91,45 @@ class Qwen2VLAnalyzer:
         self.analysis_prompt = """Analyze this video frame and provide a detailed JSON response with the following structure:
 {
   "description": "2-3 sentence detailed description of what's happening in this frame. Include context about the scene, people's actions, objects, and overall atmosphere.",
-  "objects": ["list", "all", "visible", "objects"],
   "people": {
     "count": 0,
     "visible": false,
     "faces_visible": 0,
-    "pose": "sitting/standing/walking",
     "actions": ["action1", "action2"],
     "expressions": ["expression1", "expression2"],
-    "looking_at": "camera/away/down",
-    "hands": "visible/hidden/gesture"
+    "looking_at": "camera/away/down"
   },
   "scene": {
     "location_type": "bedroom/office/street/etc",
     "indoor_outdoor": "indoor/outdoor",
     "lighting": "natural/artificial/dim",
     "time_of_day": "day/night/unknown",
-    "background": "brief description"
+    "description": "detailed description of background, objects, environment"
   },
-  "activity": "concise summary of main action",
   "camera": {
     "shot_type": "close-up/medium-shot/wide-shot",
     "angle": "eye-level/high-angle/low-angle",
     "movement": "static/panning/handheld"
   },
   "mood": "emotional tone",
-  "text_visible": ["text1", "text2"],
-  "quality_notes": "blur/overexposure or empty"
+  "text_content": {
+    "banner": "text on banners",
+    "signs": "text on signs/posters",
+    "labels": "text on product labels",
+    "other": "any other visible text"
+  }
 }
 
 STRICT RULES:
 1. description = 2-3 sentences with rich narrative detail (MOST IMPORTANT)
-2. objects = array of strings ONLY (NOT objects/dicts)
-3. people = single object (NOT array)
-4. actions/expressions = arrays of strings
-5. text_visible = array (NOT boolean)
-6. NO markdown code blocks
-7. NO explanations outside JSON
-8. Start with { end with }
+2. people = single object (NOT array)
+3. actions/expressions = arrays of strings
+4. scene.description = detailed environment/objects/background description
+5. text_content = object with actual text content (read all visible text)
+6. For text_content: If no text for a category, use empty string ""
+7. NO markdown code blocks
+8. NO explanations outside JSON
+9. Start with { end with }S
 """
     
     def build_prompt(self, video_context: Optional[Dict] = None, frame_context: Optional[Dict] = None) -> str:
@@ -166,20 +199,29 @@ STRICT RULES:
         try:
             frame_path = Path(frame_path)
             
-            # Load image
+            # Load and resize image for faster VLM processing
+            # Vision encoders work well with smaller images (336p is optimal for most VLMs)
             image = Image.open(frame_path).convert("RGB")
+            
+            # Resize to max 336px on shortest side (maintains aspect ratio)
+            width, height = image.size
+            if min(width, height) > 336:
+                scale = 336 / min(width, height)
+                new_width = int(width * scale)
+                new_height = int(height * scale)
+                image = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
             
             # Build prompt with context
             prompt = self.build_prompt(video_context, frame_context)
             
-            # Prepare message for Qwen2-VL
+            # Prepare message for Qwen2-VL (use PIL image directly instead of file path)
             messages = [
                 {
                     "role": "user",
                     "content": [
                         {
                             "type": "image",
-                            "image": frame_path.as_posix()
+                            "image": image  # Use resized PIL image
                         },
                         {
                             "type": "text",
@@ -211,9 +253,9 @@ STRICT RULES:
             with torch.no_grad():
                 generated_ids = self.model.generate(
                     **inputs,
-                    max_new_tokens=256,  # Reduced for faster generation
-                    temperature=0.1,  # Low temperature for more consistent JSON
-                    do_sample=False
+                    max_new_tokens=384,  # Balanced for description + JSON (reduced from 512)
+                    do_sample=False,  # Greedy decoding for consistent JSON structure
+                    use_cache=True  # Enable KV cache for faster generation
                 )
             
             # Decode output
@@ -241,7 +283,7 @@ STRICT RULES:
             logger.error(f"Error analyzing frame {frame_path}: {e}")
             return self._get_error_response(frame_path, str(e))
     
-    def analyze_batch(self, frame_paths: List[Union[Path, str]], max_workers: int = 2, 
+    def analyze_batch(self, frame_paths: List[Union[Path, str]], max_workers: int = 1, 
                      video_context: Optional[Dict] = None, frame_contexts: Optional[List[Dict]] = None) -> List[Dict]:
         """
         Analyze multiple frames with parallel processing and progress bar.
@@ -346,23 +388,18 @@ STRICT RULES:
         Normalize VLM response to ensure consistent structure.
         Fixes common issues like wrong field types.
         """
-        # Ensure objects is array of strings
-        if "objects" in response:
-            if isinstance(response["objects"], list):
-                # Filter out non-string items (sometimes VLM puts dicts here)
-                response["objects"] = [
-                    obj if isinstance(obj, str) else str(obj.get("name", "unknown"))
-                    for obj in response["objects"]
-                ]
+        # Ensure text_content is properly structured dict
+        if "text_content" in response:
+            if not isinstance(response["text_content"], dict):
+                response["text_content"] = {"banner": "", "signs": "", "labels": "", "other": ""}
             else:
-                response["objects"] = []
-        
-        # Ensure text_visible is array
-        if "text_visible" in response:
-            if isinstance(response["text_visible"], bool):
-                response["text_visible"] = []
-            elif not isinstance(response["text_visible"], list):
-                response["text_visible"] = []
+                # Ensure all expected keys exist
+                for key in ["banner", "signs", "labels", "other"]:
+                    if key not in response["text_content"]:
+                        response["text_content"][key] = ""
+        else:
+            # Add default text_content if missing
+            response["text_content"] = {"banner": "", "signs": "", "labels": "", "other": ""}
         
         # Ensure people is dict
         if "people" not in response or not isinstance(response["people"], dict):
@@ -386,33 +423,34 @@ STRICT RULES:
     def _get_default_response(self) -> Dict:
         """Return default response structure when parsing fails."""
         return {
-            "objects": [],
+            "description": "Unable to analyze this frame due to an error.",
             "people": {
                 "count": 0,
                 "visible": False,
                 "faces_visible": 0,
-                "pose": "unknown",
                 "actions": [],
                 "expressions": [],
-                "looking_at": "unknown",
-                "hands": "unknown"
+                "looking_at": "unknown"
             },
             "scene": {
                 "location_type": "unknown",
                 "indoor_outdoor": "unknown",
                 "lighting": "unknown",
                 "time_of_day": "unknown",
-                "background": "unable to analyze"
+                "description": "unable to analyze"
             },
-            "activity": "unable to determine",
             "camera": {
                 "shot_type": "unknown",
                 "angle": "unknown",
                 "movement": "unknown"
             },
             "mood": "unknown",
-            "text_visible": [],
-            "quality_notes": "analysis failed"
+            "text_content": {
+                "banner": "",
+                "signs": "",
+                "labels": "",
+                "other": ""
+            }
         }
     
     def _get_error_response(self, frame_path: Path, error_msg: str) -> Dict:

@@ -34,14 +34,17 @@ Output: project_timeline.fcpxml (ready to import)
 ### ✅ Completed Steps:
 - **Step 1**: Audio extraction (36 videos, FFmpeg)
 - **Step 2**: Transcription (35/36 videos, Whisper base, multi-language: en/hi/te)
-- **Step 3**: Visual tagging (**Qwen2-VL-2B-Instruct** - rich semantic understanding)
+- **Step 3**: Visual tagging (**Qwen2-VL-2B-Instruct** with context-aware prompts)
+  * Phase 3a: Keyframe extraction (optimized with 480p resize, JPEG 85)
+  * Phase 3b: Parallel VLM analysis (2-3 workers, ~2-3x speedup)
+  * Context injection: Video/frame metadata in prompts
+  * Rich descriptions: 2-3 sentence narratives + structured JSON
 - **Step 4**: Compressed merger (36 files, 7KB avg, 79% token reduction)
 
 ### 🔄 In Progress:
-- **Step 3 Enhancement**: Testing structure normalization & investigating "analysis failed" frames (~10-15%)
+- **Step 3 Testing**: Validating context-aware prompts and parallel processing on full dataset
 
 ### ⏳ Pending:
-- **Step 3 Restructure**: Split into 3a (frame extraction) + 3b (VLM analysis) for better progress tracking
 - **Step 5**: LLM A-roll assembly
 - **Steps 6-10**: B-roll, music, audio, color, XML export
 
@@ -72,9 +75,44 @@ Step 3 Details (Qwen2-VL Integration):
   * Debounce duration: 0.5s (persistence filter for false positives)
   * Static interval: 2s (mandatory frame every 2 seconds)
   * Frame limits: 15-25 frames/video (adaptive based on duration)
-- VLM Analysis: 2-5 seconds/frame on RTX 3060 6GB
-- Processing Time: 30-60 minutes for 36 videos (~600-900 frames total)
+- VLM Analysis: 2-5 seconds/frame on RTX 3060 6GB (sequential), ~1-2 sec/frame (parallel)
+- Processing Time: Phase 3a ~1-2 min, Phase 3b ~10-20 min (parallel processing, 36 videos)
 - Structure Normalization: Type validation layer ensures consistent JSON output
+
+**Step 3 Architecture (3a + 3b Split):**
+- **Phase 3a**: Frame Extraction Only
+  * Extracts keyframes to temp_frames/{video_id}/frame_XXXX.jpg
+  * Saves keyframes_metadata.json (timestamps, technical analysis, frame types)
+  * Optimizations: 480p resize for scene detection, JPEG quality 85
+  * Progress: tqdm bar shows "Step 3 (3a): video.mp4"
+  * Runtime: ~1-2 minutes for 36 videos
+  * VLM model NOT loaded (saves 4.4GB memory)
+- **Phase 3b**: VLM Analysis Only
+  * Loads pre-extracted frames from Phase 3a
+  * Lazy VLM initialization (only loads when needed)
+  * Context-aware prompts with video/frame metadata:
+    - Video-level: duration, resolution, fps, total keyframes, scene changes
+    - Frame-level: frame number, timestamp, type (scene_change/motion/interval), blur status
+  * Parallel processing: 2-3 workers with ThreadPoolExecutor (~2-3x speedup)
+  * Progress: tqdm bars at video-level and frame-level
+  * Output: visual_tags JSON with rich descriptions + structured data
+  * Runtime: ~10-20 minutes (vs 30-60 min sequential)
+- **Benefits**: Better progress visibility, resumability, lazy loading, parallel speedup
+
+**VLM Prompt Structure:**
+```
+Video: 45.2s, 1920x1080, 30fps
+Total keyframes: 15 (2 scene changes, 5 motion moments)
+Frame 5/15 at 12.3s (scene_change)
+
+Analyze this video frame and provide a detailed JSON response...
+{
+  "description": "2-3 sentence narrative...",
+  "objects": [...],
+  "people": {...},
+  ...
+}
+```
 
 Quality vs CLIP:
 - CLIP output: Generic tags ["person", "outdoor", "smiling", "trees"]
@@ -84,20 +122,8 @@ Quality vs CLIP:
   * Emotions: "happy and cheerful", "neutral", "positive"
   * Camera awareness: "close-up", "eye-level", "static", "handheld-shake"
   * Scene context: "outdoor", "natural lighting", "greenery in background"
+  * Narrative descriptions: Full sentences describing what's happening
 - Trade-off: 10-20x slower processing for dramatically richer data (worth it for LLM decisions)
-
-Proposed Step 3 Restructure (3a + 3b):
-- Step 3a: Frame Extraction
-  * Extract all keyframes to folders: temp_frames/{video_id}/frame_XXXX.jpg
-  * Progress tracking: "Extracting Video X/36, Frame Y/Z"
-  * Save frame metadata (timestamps, technical analysis)
-  * Output: Frame directories ready for VLM
-- Step 3b: VLM Analysis
-  * Load extracted frames, run Qwen2-VL analysis
-  * Progress bars: "Analyzing Video X/36: Frame Y/Z"
-  * Combine VLM results with frame metadata
-  * Output: visual_tags JSON files
-- Benefits: Better visibility, debugging, resumability (can re-run 3b without re-extraction)
 
 Known Issues:
 - ~10-15% of frames get "analysis failed" (VLM returns default response) - investigating

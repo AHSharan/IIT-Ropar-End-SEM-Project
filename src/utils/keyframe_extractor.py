@@ -506,19 +506,13 @@ class KeyframeExtractor:
         laplacian_var = cv2.Laplacian(gray, cv2.CV_64F).var()
         is_blurry = laplacian_var < 100
         
-        # Edge detection for complexity
-        edges = cv2.Canny(gray, 50, 150)
-        edge_density = (edges > 0).sum() / edges.size
-        
         # Ensure all values are JSON-serializable native Python types
         result = {
             'has_face': bool(len(faces) > 0),
             'face_count': int(len(faces)),
             'brightness': float(brightness),
             'is_blurry': bool(is_blurry),
-            'blur_score': float(laplacian_var),
-            'edge_density': float(edge_density),
-            'resolution': f"{frame.shape[1]}x{frame.shape[0]}"
+            'blur_score': float(laplacian_var)
         }
         
         logger.debug(f"Technical analysis result types: {[(k, type(v).__name__) for k, v in result.items()]}")

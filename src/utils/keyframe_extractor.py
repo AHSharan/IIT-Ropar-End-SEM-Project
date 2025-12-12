@@ -234,9 +234,17 @@ class KeyframeExtractor:
                 frame_count += 1
                 continue
             
-            # Convert to HSV for better scene detection
-            hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            # Resize frame for faster processing (480p is enough for scene detection)
+            height = frame.shape[0]
+            if height > 480:
+                scale = 480 / height
+                small_frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            else:
+                small_frame = frame
+            
+            # Convert to HSV and grayscale for scene detection
+            hsv = cv2.cvtColor(small_frame, cv2.COLOR_BGR2HSV)
+            gray = cv2.cvtColor(small_frame, cv2.COLOR_BGR2GRAY)
             
             should_extract = False
             is_scene_change = False

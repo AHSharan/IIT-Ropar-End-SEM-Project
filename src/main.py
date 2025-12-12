@@ -46,6 +46,12 @@ console = Console()
     help='Run specific step only (1-4). If not specified, runs all steps.'
 )
 @click.option(
+    '--phase',
+    type=click.Choice(['all', '3a', '3b'], case_sensitive=False),
+    default='all',
+    help='For Step 3: "3a" (extract frames only), "3b" (VLM analysis only), or "all" (both). Default: all'
+)
+@click.option(
     '--whisper-model',
     type=click.Choice(['tiny', 'base', 'small', 'medium', 'large'], case_sensitive=False),
     default='base',
@@ -81,6 +87,7 @@ def main(
     output_folder: Path,
     project_name: str,
     step: int,
+    phase: str,
     whisper_model: str,
     device: str,
     language: str,
@@ -91,18 +98,22 @@ def main(
     """
     Semantic Montage Engine - AI-Driven Video Automation Pipeline
     
-    Phase One: Ingestion and Data Processing (Steps 1-2)
+    Phase One: Ingestion and Data Processing (Steps 1-4)
     
     \b
     Examples:
-        # Run full pipeline (Steps 1 & 2)
-        python src/main.py --input ./videos --script ./script.txt
+        # Run full pipeline (Steps 1-4)
+        python run.py --input ./videos
         
         # Run only Step 1
-        python src/main.py --input ./videos --step 1
+        python run.py --input ./videos --step 1
+        
+        # Run Step 3 with separate phases
+        python run.py --input ./videos --step 3 --phase 3a  # Extract frames only
+        python run.py --input ./videos --step 3 --phase 3b  # VLM analysis only (requires frames from 3a)
         
         # Use specific Whisper model
-        python src/main.py --input ./videos --whisper-model medium --device cuda
+        python run.py --input ./videos --whisper-model medium --device cuda
     """
     # Setup logging
     log_level = 10 if verbose else 20  # DEBUG if verbose, else INFO
@@ -173,11 +184,11 @@ def main(
                     import json
                     with open(step1_summary_path, 'r', encoding='utf-8') as f:
                         step1_data = json.load(f)
-                        step1_results = step1_data.get('results', {})
+                        step1_results = step1_data
                     logger.info(f"Loaded Step 1 results from: {step1_summary_path}")
             
             step3 = Step3VisualTagging(pipeline_config)
-            step3_results = step3.process(step1_results)
+            step3_results = step3.process(step1_results, phase=phase)
         
         if step is None or step == 4:
             # Load step1 results if running step 4 standalone

@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Optional
 import shutil
+from tqdm import tqdm
 
 from config import Config, PipelineConfig
 from utils.keyframe_extractor import KeyframeExtractor
@@ -20,27 +21,32 @@ class Step3VisualTagging:
         """Initialize visual tagging pipeline."""
         self.config = config
         
-        # Initialize keyframe extractor
+        # Initialize keyframe extractor with adaptive mode
         kf_config = config.keyframe_config
         self.extractor = KeyframeExtractor(
             interval_fps=kf_config.interval_fps,
-            scene_threshold=kf_config.scene_threshold,
-            min_frame_gap=kf_config.min_frame_gap,
-            max_frames=kf_config.max_frames_per_video
+            scene_threshold=0.5,  # Bhattacharyya threshold (0.0-1.0)
+            motion_threshold=5.0,  # Motion sensitivity
+            min_frame_gap=0.5,  # Extract every 0.5s during high motion
+            max_frame_gap=3.0,  # Extract at least every 3s during static scenes
+            max_frames=kf_config.max_frames_per_video,
+            adaptive_mode=True,  # Enable adaptive sampling
+            motion_check_fps=4.0,  # Check motion at 4 FPS (faster)
+            scene_debounce_duration=0.5,  # Require 0.5s persistence for scene changes
+            static_interval=2.0  # Mandatory frame every 2 seconds
         )
         
-        # Initialize Qwen2-VL analyzer
-        # Force CPU if CUDA not available
+        # Don't initialize VLM analyzer yet - lazy load only when needed
+        self.analyzer = None
+        self._device = None
+        
+        # Determine device for VLM (but don't load model yet)
         import torch
         device = config.whisper_config.device
         if device == 'cuda' and not torch.cuda.is_available():
             device = 'cpu'
-            logger.warning("CUDA not available, using CPU for Qwen2-VL")
-        
-        self.analyzer = Qwen2VLAnalyzer(
-            model_name="Qwen/Qwen2-VL-2B-Instruct",
-            device=device
-        )
+            logger.warning("CUDA not available, will use CPU for Qwen2-VL if needed")
+        self._device = device
         
         # Temp frames directory
         self.temp_frames_dir = config.output_folder / "temp_frames"
@@ -49,12 +55,23 @@ class Step3VisualTagging:
         # Track processed videos
         self.summary_path = config.metadata_folder / "step3_summary.json"
     
-    def process(self, step1_results: Optional[Dict] = None) -> Dict:
+    def _ensure_analyzer_loaded(self):
+        """Lazy load VLM analyzer only when needed (Phase 3b or 'all')."""
+        if self.analyzer is None:
+            logger.info("Loading Qwen2-VL model for analysis...")
+            self.analyzer = Qwen2VLAnalyzer(
+                model_name="Qwen/Qwen2-VL-2B-Instruct",
+                device=self._device
+            )
+            logger.info("✓ VLM model loaded successfully")
+    
+    def process(self, step1_results: Optional[Dict] = None, phase: str = 'all') -> Dict:
         """
         Process all videos for visual tagging.
         
         Args:
             step1_results: Optional results from Step 1 (for metadata)
+            phase: Processing phase - 'all', '3a' (extract frames only), or '3b' (VLM analysis only)
             
         Returns:
             Summary dict with processing results
@@ -79,32 +96,47 @@ class Step3VisualTagging:
         
         logger.info(f"Found {len(video_files)} video files to process")
         
+        # Validate phase parameter
+        if phase not in ['all', '3a', '3b']:
+            raise ValueError(f"Invalid phase: {phase}. Must be 'all', '3a', or '3b'")
+        
+        logger.info(f"Processing phase: {phase}")
+        if phase == '3a':
+            logger.info("Phase 3a: Frame extraction only (no VLM analysis)")
+        elif phase == '3b':
+            logger.info("Phase 3b: VLM analysis only (using pre-extracted frames)")
+        else:
+            logger.info("Phase 'all': Complete processing (frame extraction + VLM analysis)")
+        
         # Process each video
         results = {}
         success_count = 0
         error_count = 0
         
-        for video_idx, video_path in enumerate(video_files, 1):
-            try:
-                logger.info(f"\n{'='*60}")
-                logger.info(f"Video {video_idx}/{len(video_files)}: {video_path.name}")
-                logger.info(f"{'='*60}")
-                
-                result = self._process_single_video(video_path, step1_results)
-                results[video_path.stem] = result
-                
-                if result.get('status') == 'success':
-                    success_count += 1
-                else:
-                    error_count += 1
+        # Use tqdm progress bar for video processing
+        with tqdm(total=len(video_files), desc=f"Step 3 ({phase})", unit="video") as pbar:
+            for video_idx, video_path in enumerate(video_files, 1):
+                try:
+                    pbar.set_description(f"Step 3 ({phase}): {video_path.name}")
                     
-            except Exception as e:
-                logger.error(f"Error processing {video_path.name}: {e}")
-                results[video_path.stem] = {
-                    'status': 'error',
-                    'error': str(e)
-                }
-                error_count += 1
+                    result = self._process_single_video(video_path, step1_results, phase=phase)
+                    results[video_path.stem] = result
+                    
+                    if result.get('status') == 'success':
+                        success_count += 1
+                    else:
+                        error_count += 1
+                    
+                    pbar.update(1)
+                        
+                except Exception as e:
+                    logger.error(f"Error processing {video_path.name}: {e}")
+                    results[video_path.stem] = {
+                        'status': 'error',
+                        'error': str(e)
+                    }
+                    error_count += 1
+                    pbar.update(1)
         
         # Create summary
         summary = {
@@ -128,11 +160,167 @@ class Step3VisualTagging:
     def _process_single_video(
         self,
         video_path: Path,
-        step1_results: Dict
+        step1_results: Dict,
+        phase: str = 'all'
     ) -> Dict:
-        """Process a single video file."""
+        """
+        Process a single video file.
+        
+        Args:
+            video_path: Path to video file
+            step1_results: Results from Step 1
+            phase: Processing phase - 'all', '3a' (extract frames), or '3b' (VLM analysis)
+        """
         video_id = video_path.stem
-        logger.info(f"Processing video_id: {video_id}")
+        logger.info(f"Processing video_id: {video_id} (phase: {phase})")
+        
+        # Phase 3a: Extract frames only
+        if phase == '3a':
+            return self._extract_frames_only(video_path, video_id)
+        
+        # Phase 3b: VLM analysis only (requires pre-extracted frames)
+        elif phase == '3b':
+            return self._analyze_frames_only(video_path, video_id, step1_results)
+        
+        # Phase 'all': Complete processing
+        else:
+            return self._process_full_pipeline(video_path, video_id, step1_results)
+    
+    def _extract_frames_only(self, video_path: Path, video_id: str) -> Dict:
+        """Phase 3a: Extract keyframes only (no VLM analysis)."""
+        logger.info("Phase 3a: Extracting keyframes only...")
+        
+        # Create temp directory for this video
+        video_temp_dir = self.temp_frames_dir / video_id
+        video_temp_dir.mkdir(exist_ok=True)
+        
+        try:
+            # Extract keyframes
+            logger.info("Extracting keyframes...")
+            keyframes = self.extractor.extract_keyframes(video_path, video_temp_dir)
+            logger.info(f"✓ Extracted {len(keyframes)} keyframes to {video_temp_dir}")
+            
+            if not keyframes:
+                logger.warning("No keyframes extracted")
+                return {
+                    'status': 'error',
+                    'error': 'no_keyframes_extracted'
+                }
+            
+            # Save keyframe metadata for Phase 3b
+            metadata_path = video_temp_dir / "keyframes_metadata.json"
+            with open(metadata_path, 'w', encoding='utf-8') as f:
+                json.dump(keyframes, f, indent=2, ensure_ascii=False)
+            logger.info(f"✓ Saved keyframe metadata to {metadata_path}")
+            
+            return {
+                'status': 'success',
+                'phase': '3a',
+                'keyframes_extracted': len(keyframes),
+                'frames_directory': str(video_temp_dir),
+                'metadata_file': str(metadata_path)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error extracting frames for {video_id}: {e}", exc_info=True)
+            return {
+                'status': 'error',
+                'phase': '3a',
+                'error': str(e)
+            }
+    
+    def _analyze_frames_only(self, video_path: Path, video_id: str, step1_results: Dict) -> Dict:
+        """Phase 3b: VLM analysis only (requires pre-extracted frames)."""
+        logger.info("Phase 3b: VLM analysis only (using pre-extracted frames)...")
+        
+        # Ensure VLM analyzer is loaded
+        self._ensure_analyzer_loaded()
+        
+        # Check for pre-extracted frames
+        video_temp_dir = self.temp_frames_dir / video_id
+        metadata_path = video_temp_dir / "keyframes_metadata.json"
+        
+        if not video_temp_dir.exists() or not metadata_path.exists():
+            logger.error(f"No pre-extracted frames found for {video_id}. Run Phase 3a first!")
+            return {
+                'status': 'error',
+                'phase': '3b',
+                'error': 'no_pre_extracted_frames',
+                'message': f'Expected frames in {video_temp_dir}. Run --phase 3a first.'
+            }
+        
+        # Check if already processed (skip if not overwrite)
+        output_path = self.config.visual_tags_folder / f"{video_id}.json"
+        if output_path.exists() and not self.config.overwrite:
+            logger.info(f"Skipping {video_id} (already processed)")
+            return {
+                'status': 'skipped',
+                'phase': '3b',
+                'reason': 'already_processed'
+            }
+        
+        try:
+            # Analyze with Qwen2-VL
+            logger.info(f"Loading keyframe metadata from {metadata_path}")
+            with open(metadata_path, 'r', encoding='utf-8') as f:
+                keyframes = json.load(f)
+            logger.info(f"Loaded metadata for {len(keyframes)} keyframes")
+            
+            # Analyze with Qwen2-VL (parallel processing with 2-3 workers)
+            logger.info("Analyzing frames with Qwen2-VL (parallel processing)...")
+            frame_paths = [Path(kf['path']) for kf in keyframes]
+            
+            # Build video-level context from Step 1 metadata
+            video_meta = step1_results.get('results', {}).get(video_id, {}).get('metadata', {})
+            video_context = {
+                'duration': video_meta.get('duration', 0),
+                'width': video_meta.get('width', 0),
+                'height': video_meta.get('height', 0),
+                'fps': video_meta.get('fps', 0),
+                'total_frames': len(keyframes),
+                'scene_changes': sum(1 for kf in keyframes if kf.get('type') == 'scene_change'),
+                'motion_frames': sum(1 for kf in keyframes if kf.get('type') == 'motion')
+            }
+            
+            # Build frame-level contexts
+            frame_contexts = []
+            for idx, kf in enumerate(keyframes, 1):
+                frame_ctx = {
+                    'frame_number': idx,
+                    'total_frames': len(keyframes),
+                    'timestamp': kf.get('timestamp', 0),
+                    'frame_type': kf.get('type', 'unknown'),
+                    'is_blurry': kf.get('technical', {}).get('is_blurry', False)
+                }
+                frame_contexts.append(frame_ctx)
+            
+            # Use 2-3 parallel workers for GPU (balances speed vs memory)
+            max_workers = 2 if len(frame_paths) < 20 else 3
+            vlm_results = self.analyzer.analyze_batch(
+                frame_paths, 
+                max_workers=max_workers,
+                video_context=video_context,
+                frame_contexts=frame_contexts
+            )
+            logger.info(f"✓ Qwen2-VL analysis complete: {len(vlm_results)} results")
+            
+            # Combine results and save
+            return self._save_visual_tags(video_id, video_path, keyframes, vlm_results, step1_results, output_path)
+            
+        except Exception as e:
+            logger.error(f"Error analyzing frames for {video_id}: {e}", exc_info=True)
+            return {
+                'status': 'error',
+                'phase': '3b',
+                'error': str(e)
+            }
+    
+    def _process_full_pipeline(self, video_path: Path, video_id: str, step1_results: Dict) -> Dict:
+        """Phase 'all': Complete pipeline (extract frames + VLM analysis)."""
+        logger.info("Processing complete pipeline (extract + analyze)...")
+        
+        # Ensure VLM analyzer is loaded
+        self._ensure_analyzer_loaded()
         
         # Check if already processed (skip if not overwrite)
         output_path = self.config.visual_tags_folder / f"{video_id}.json"
@@ -146,14 +334,12 @@ class Step3VisualTagging:
         # Create temp directory for this video
         video_temp_dir = self.temp_frames_dir / video_id
         video_temp_dir.mkdir(exist_ok=True)
-        logger.debug(f"Created temp directory: {video_temp_dir}")
         
         try:
             # Step 1: Extract keyframes
             logger.info("Step 3.1: Extracting keyframes...")
             keyframes = self.extractor.extract_keyframes(video_path, video_temp_dir)
-            logger.info(f"Extracted {len(keyframes)} keyframes")
-            logger.debug(f"First keyframe sample: {keyframes[0] if keyframes else 'None'}")
+            logger.info(f"✓ Extracted {len(keyframes)} keyframes")
             
             if not keyframes:
                 logger.warning("No keyframes extracted")
@@ -162,93 +348,49 @@ class Step3VisualTagging:
                     'error': 'no_keyframes_extracted'
                 }
             
-            # Step 2: Analyze with Qwen2-VL
-            logger.info("Step 3.2: Analyzing frames with Qwen2-VL...")
+            # Step 2: Analyze with Qwen2-VL (parallel processing)
+            logger.info("Step 3.2: Analyzing frames with Qwen2-VL (parallel processing)...")
             frame_paths = [Path(kf['path']) for kf in keyframes]
-            logger.debug(f"Frame paths count: {len(frame_paths)}")
             
-            vlm_results = self.analyzer.analyze_batch(frame_paths)
-            logger.info(f"Qwen2-VL analysis complete: {len(vlm_results)} results")
-            logger.debug(f"First VLM result sample: {vlm_results[0] if vlm_results else 'None'}")
+            # Build video-level context from Step 1 metadata
+            video_meta = step1_results.get('results', {}).get(video_id, {}).get('metadata', {})
+            video_context = {
+                'duration': video_meta.get('duration', 0),
+                'width': video_meta.get('width', 0),
+                'height': video_meta.get('height', 0),
+                'fps': video_meta.get('fps', 0),
+                'total_frames': len(keyframes),
+                'scene_changes': sum(1 for kf in keyframes if kf.get('type') == 'scene_change'),
+                'motion_frames': sum(1 for kf in keyframes if kf.get('type') == 'motion')
+            }
             
-            # Step 3: Combine results
-            logger.info("Step 3.3: Combining results...")
-            timeline = []
-            for idx, (keyframe, vlm_result) in enumerate(zip(keyframes, vlm_results)):
-                logger.debug(f"Processing frame {idx+1}/{len(keyframes)}")
-                
-                # Extract structured data from Qwen2-VL
-                timeline_entry = {
-                    'timestamp': float(keyframe['timestamp']),
-                    'frame_type': str(keyframe['type']),
-                    
-                    # Rich semantic analysis from VLM
-                    'objects': vlm_result.get('objects', []),
-                    'people': vlm_result.get('people', {}),
-                    'scene': vlm_result.get('scene', {}),
-                    'activity': vlm_result.get('activity', ''),
-                    'camera': vlm_result.get('camera', {}),
-                    'mood': vlm_result.get('mood', ''),
-                    'text_visible': vlm_result.get('text_visible', []),
-                    
-                    # OpenCV technical analysis
-                    'technical': keyframe['technical'],
-                    
-                    # Quality notes from VLM
-                    'quality_notes': vlm_result.get('quality_notes', ''),
-                    
-                    # Derived flags for compatibility
-                    'has_person': vlm_result.get('people', {}).get('visible', False),
-                    'has_face': vlm_result.get('people', {}).get('faces_visible', 0) > 0,
-                    'shot_type': vlm_result.get('camera', {}).get('shot_type', 'unknown'),
-                    
-                    # LLM placeholders (to be filled in Step 5)
-                    'roll_type': '',  # 'a-roll' or 'b-roll'
-                    'importance_score': None,  # 0.0 - 1.0
-                    'keep_in_edit': None  # True/False
+            # Build frame-level contexts
+            frame_contexts = []
+            for idx, kf in enumerate(keyframes, 1):
+                frame_ctx = {
+                    'frame_number': idx,
+                    'total_frames': len(keyframes),
+                    'timestamp': kf.get('timestamp', 0),
+                    'frame_type': kf.get('type', 'unknown'),
+                    'is_blurry': kf.get('technical', {}).get('is_blurry', False)
                 }
-                
-                timeline.append(timeline_entry)
+                frame_contexts.append(frame_ctx)
             
-            logger.debug(f"Timeline entries created: {len(timeline)}")
-            logger.debug(f"First timeline entry sample: {timeline[0] if timeline else 'None'}")
+            # Use 2-3 parallel workers for GPU (balances speed vs memory)
+            max_workers = 2 if len(frame_paths) < 20 else 3
+            vlm_results = self.analyzer.analyze_batch(
+                frame_paths, 
+                max_workers=max_workers,
+                video_context=video_context,
+                frame_contexts=frame_contexts
+            )
+            logger.info(f"✓ Qwen2-VL analysis complete: {len(vlm_results)} results")
             
-            # Get metadata from Step 1
-            video_metadata = step1_results.get(video_id, {})
-            duration = float(video_metadata.get('metadata', {}).get('duration', 0))
-            logger.debug(f"Video duration from Step 1: {duration}")
-            
-            # Step 4: Create visual tags JSON
-            logger.info("Step 3.4: Creating visual tags JSON...")
-            visual_tags = {
-                'video_id': str(video_id),
-                'video_path': str(video_path),
-                'duration': duration,
-                'total_keyframes': int(len(keyframes)),
-                'analysis_model': 'CLIP ViT-B/32 + OpenCV',
-                'timeline': timeline
-            }
-            
-            logger.debug("Attempting to save JSON...")
-            # Save visual tags
-            logger.info(f"Saving visual tags to {output_path}")
-            
-            # Use compact format by default (single line, no indentation)
-            indent = None if self.config.keyframe_config.compact_json else 2
-            
-            with open(output_path, 'w', encoding='utf-8') as f:
-                json.dump(visual_tags, f, indent=indent, ensure_ascii=False)
-            
-            logger.info(f"✓ Successfully saved visual tags for {video_id}")
-            
-            return {
-                'status': 'success',
-                'keyframes_extracted': len(keyframes),
-                'output_file': str(output_path)
-            }
+            # Step 3: Save visual tags
+            return self._save_visual_tags(video_id, video_path, keyframes, vlm_results, step1_results, output_path)
             
         except Exception as e:
-            logger.error(f"Error in _process_single_video for {video_id}: {e}", exc_info=True)
+            logger.error(f"Error in full pipeline for {video_id}: {e}", exc_info=True)
             return {
                 'status': 'error',
                 'error': str(e)
@@ -260,4 +402,91 @@ class Step3VisualTagging:
                 if video_temp_dir.exists():
                     logger.debug(f"Cleaning up temporary frames in {video_temp_dir}...")
                     shutil.rmtree(video_temp_dir)
-                    logger.debug("Cleanup complete")
+    
+    def _save_visual_tags(
+        self,
+        video_id: str,
+        video_path: Path,
+        keyframes: list,
+        vlm_results: list,
+        step1_results: Dict,
+        output_path: Path
+    ) -> Dict:
+        """Combine VLM results with keyframes and save visual tags JSON."""
+        logger.info("Combining results and saving visual tags...")
+        
+        # Combine results
+        timeline = []
+        for keyframe, vlm_result in zip(keyframes, vlm_results):
+            # Extract structured data from Qwen2-VL
+            timeline_entry = {
+                'timestamp': float(keyframe['timestamp']),
+                'frame_type': str(keyframe['type']),
+                
+                # Rich semantic analysis from VLM
+                'objects': vlm_result.get('objects', []),
+                'people': vlm_result.get('people', {}),
+                'scene': vlm_result.get('scene', {}),
+                'activity': vlm_result.get('activity', ''),
+                'camera': vlm_result.get('camera', {}),
+                'mood': vlm_result.get('mood', ''),
+                'text_visible': vlm_result.get('text_visible', []),
+                
+                # OpenCV technical analysis
+                'technical': keyframe['technical'],
+                
+                # Quality notes from VLM
+                'quality_notes': vlm_result.get('quality_notes', ''),
+                
+                # Derived flags for compatibility
+                'has_person': vlm_result.get('people', {}).get('visible', False),
+                'has_face': vlm_result.get('people', {}).get('faces_visible', 0) > 0,
+                'shot_type': vlm_result.get('camera', {}).get('shot_type', 'unknown'),
+                
+                # LLM placeholders (to be filled in Step 5)
+                'roll_type': '',  # 'a-roll' or 'b-roll'
+                'importance_score': None,  # 0.0 - 1.0
+                'keep_in_edit': None  # True/False
+            }
+            
+            timeline.append(timeline_entry)
+        
+        # Get metadata from Step 1
+        video_metadata = step1_results.get('results', {}).get(video_id, {})
+        duration = float(video_metadata.get('metadata', {}).get('duration', 0))
+        
+        # Create visual tags JSON
+        visual_tags = {
+            'video_id': str(video_id),
+            'video_path': str(video_path),
+            'duration': duration,
+            'total_keyframes': int(len(keyframes)),
+            'analysis_model': 'Qwen2-VL-2B-Instruct + OpenCV',
+            'timeline': timeline
+        }
+        
+        # Save visual tags
+        logger.info(f"Saving visual tags to {output_path}")
+        indent = None if self.config.keyframe_config.compact_json else 2
+        
+        with open(output_path, 'w', encoding='utf-8') as f:
+            json.dump(visual_tags, f, indent=indent, ensure_ascii=False)
+        
+        logger.info(f"✓ Successfully saved visual tags for {video_id}")
+        
+        # Save visual tags
+        logger.info(f"Saving visual tags to {output_path}")
+        indent = None if self.config.keyframe_config.compact_json else 2
+        
+        with open(output_path, 'w', encoding='utf-8') as f:
+            json.dump(visual_tags, f, indent=indent, ensure_ascii=False)
+        
+        logger.info(f"✓ Successfully saved visual tags for {video_id}")
+        
+        return {
+            'status': 'success',
+            'keyframes_extracted': len(keyframes),
+            'output_file': str(output_path)
+        }
+
+

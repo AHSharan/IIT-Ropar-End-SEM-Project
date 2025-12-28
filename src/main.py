@@ -44,8 +44,8 @@ console = Console()
 )
 @click.option(
     '--step',
-    type=click.Choice(['1', '2', '3', '4', '4b', '4c', '4d', '5a', '5b', 'script'], case_sensitive=False),
-    help='Run specific step only (1, 2, 3, 4, 4b, 4c, 4d, 5a, 5b, script). If not specified, runs all steps.'
+    type=click.Choice(['1', '2', '3', '4', '4b', '4c', '4d', '4e', '5a', '5b', 'script'], case_sensitive=False),
+    help='Run specific step only (1, 2, 3, 4, 4b, 4c, 4d, 4e, 5a, 5b, script). If not specified, runs all steps.'
 )
 @click.option(
     '--phase',
@@ -357,6 +357,22 @@ def main(
             step4d_results = step4d.process()
             
             logger.info(f"✓ Step 4d completed: {step4d_results['successful']}/{step4d_results['total_files']} transcripts extracted")
+        
+        if step == '4e':
+            # Step 4e: Digest Creation (lightweight metadata for LLM)
+            logger.info("Running Step 4e: Digest Creation")
+            
+            from pipeline import Step4eDigestCreator
+            
+            # Check for input files
+            if not pipeline_config.final_metadata_folder.exists():
+                logger.error("No input files found. Run Step 4 first.")
+                sys.exit(1)
+            
+            step4e = Step4eDigestCreator(config=pipeline_config)
+            step4e_results = step4e.process()
+            
+            logger.info(f"✓ Step 4e completed: {step4e_results['successful']}/{step4e_results['total']} digests created ({(1 - step4e_results['total_output_size'] / step4e_results['total_input_size']) * 100:.1f}% compression)")
         
         if step == '5a':
             # Step 5a: Video Sequencing (LLM-based EDL generation)

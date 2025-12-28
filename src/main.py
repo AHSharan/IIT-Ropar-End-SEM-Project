@@ -6,11 +6,13 @@ import click
 from rich.console import Console
 from rich.panel import Panel
 
-from config import Config, PipelineConfig, WhisperConfig
+from config import Config, PipelineConfig, WhisperConfig, LLMConfig
 from utils import setup_logger, validate_disk_space, get_disk_usage_summary
 from pipeline import Step1Ingestion, Step2Transcription
 from pipeline.step3_visual_tagging import Step3VisualTagging
 from pipeline.step4_merger import Step4Merger
+from pipeline.step4b_compressor import Step4bCompressor
+from pipeline.step4c_llm_summarizer import Step4cLLMSummarizer
 
 console = Console()
 
@@ -42,8 +44,8 @@ console = Console()
 )
 @click.option(
     '--step',
-    type=click.IntRange(1, 4),
-    help='Run specific step only (1-4). If not specified, runs all steps.'
+    type=click.Choice(['1', '2', '3', '4', '4b', '4c', '4d', '5a', '5b', 'script'], case_sensitive=False),
+    help='Run specific step only (1, 2, 3, 4, 4b, 4c, 4d, 5a, 5b, script). If not specified, runs all steps.'
 )
 @click.option(
     '--phase',
@@ -72,6 +74,23 @@ console = Console()
     help='Comma-separated language codes to consider (e.g., en,hi,te). Default: en,hi,te'
 )
 @click.option(
+    '--vision-model',
+    type=click.Choice(['qwen2vl', 'nvidia'], case_sensitive=False),
+    default='qwen2vl',
+    help='Vision model for Step 3: "qwen2vl" (local GPU) or "nvidia" (API). Default: qwen2vl'
+)
+@click.option(
+    '--nvidia-api-key',
+    envvar='NVIDIA_API_KEY',
+    help='NVIDIA API key (required for --vision-model nvidia or --step 4c). Can also set NVIDIA_API_KEY env var.'
+)
+@click.option(
+    '--llm-model',
+    type=click.Choice(['deepseek-ai/deepseek-r1', 'nvidia/llama-3.1-nemotron-70b-instruct'], case_sensitive=False),
+    default='deepseek-ai/deepseek-r1',
+    help='LLM model for Step 4c and script processing. Default: deepseek-ai/deepseek-r1'
+)
+@click.option(
     '--overwrite',
     is_flag=True,
     help='Overwrite existing output files'
@@ -92,6 +111,9 @@ def main(
     device: str,
     language: str,
     language_pool: str,
+    vision_model: str,
+    nvidia_api_key: str,
+    llm_model: str,
     overwrite: bool,
     verbose: bool,
 ):
@@ -119,10 +141,21 @@ def main(
     log_level = 10 if verbose else 20  # DEBUG if verbose, else INFO
     logger = setup_logger(level=log_level)
     
+    # Set root logger level to propagate to all module loggers
+    import logging
+    logging.getLogger().setLevel(log_level)
+    
     # Display banner
     _display_banner()
     
     try:
+        # Validate NVIDIA API key if using NVIDIA model
+        if vision_model == 'nvidia' and not nvidia_api_key:
+            raise ValueError(
+                "NVIDIA API key is required when using --vision-model nvidia. "
+                "Provide it via --nvidia-api-key option."
+            )
+        
         # Parse language pool
         lang_pool = None
         if language_pool:
@@ -136,12 +169,19 @@ def main(
             language_pool=lang_pool if lang_pool else ["en", "hi", "te"]
         )
         
+        from config import VisionModelConfig
+        vision_config = VisionModelConfig(
+            model_type=vision_model,
+            nvidia_api_key=nvidia_api_key
+        )
+        
         pipeline_config = PipelineConfig(
             input_folder=input_folder,
             script_path=script_path,
             output_folder=output_folder,
             project_name=project_name,
             whisper_config=whisper_config,
+            vision_config=vision_config,
             overwrite=overwrite
         )
         
@@ -153,18 +193,46 @@ def main(
         # Display configuration
         _display_config(pipeline_config)
         
+        # Handle script-only processing
+        if step == 'script':
+            if not pipeline_config.script_path:
+                logger.error("--script path is required for script processing")
+                sys.exit(1)
+            
+            logger.info("Running Script Processing only")
+            from pipeline import ScriptProcessor
+            script_processor = ScriptProcessor(
+                config=pipeline_config,
+                api_key=nvidia_api_key,
+                model=llm_model if llm_model else 'deepseek-ai/deepseek-r1'
+            )
+            script_data = script_processor.process()
+            logger.info("✓ Script processing complete")
+            sys.exit(0)
+        
+        # Process script file if provided (runs before video processing)
+        script_data = None
+        if pipeline_config.script_path:
+            logger.info("Processing script file...")
+            from pipeline import ScriptProcessor
+            script_processor = ScriptProcessor(
+                config=pipeline_config,
+                api_key=nvidia_api_key
+            )
+            script_data = script_processor.process()
+        
         # Run pipeline
         step1_results = None
         step2_results = None
         step3_results = None
         
-        if step is None or step == 1:
+        if step is None or step == '1':
             step1 = Step1Ingestion()
             step1_results = step1.run()
         
-        if step is None or step == 2:
+        if step is None or step == '2':
             # Load step1 results if running step 2 standalone
-            if step == 2 and step1_results is None:
+            if step == '2' and step1_results is None:
                 step1_summary_path = pipeline_config.metadata_folder / "step1_summary.json"
                 if step1_summary_path.exists():
                     import json
@@ -176,9 +244,9 @@ def main(
             step2 = Step2Transcription()
             step2_results = step2.run(step1_results)
         
-        if step is None or step == 3:
+        if step is None or step == '3':
             # Load step1 results if running step 3 standalone
-            if step == 3 and step1_results is None:
+            if step == '3' and step1_results is None:
                 step1_summary_path = pipeline_config.metadata_folder / "step1_summary.json"
                 if step1_summary_path.exists():
                     import json
@@ -190,9 +258,9 @@ def main(
             step3 = Step3VisualTagging(pipeline_config)
             step3_results = step3.process(step1_results, phase=phase)
         
-        if step is None or step == 4:
+        if step is None or step == '4':
             # Load step1 results if running step 4 standalone
-            if step == 4 and step1_results is None:
+            if step == '4' and step1_results is None:
                 step1_summary_path = pipeline_config.metadata_folder / "step1_summary.json"
                 if step1_summary_path.exists():
                     import json
@@ -214,6 +282,128 @@ def main(
             else:
                 logger.warning("Step 1 results not available, skipping Step 4")
                 step4_results = None
+        
+        if step == '4b':
+            # Step 4b: Compress merged timelines for LLM processing
+            logger.info("Running Step 4b: Timeline Compression")
+            
+            merged_dir = pipeline_config.output_folder / "final_metadata"
+            compressed_dir = pipeline_config.output_folder / "compressed_metadata"
+            
+            if not merged_dir.exists():
+                logger.error(f"Step 4 merged files not found in: {merged_dir}")
+                logger.error("Please run Step 4 first to create merged timelines")
+                sys.exit(1)
+            
+            step4b = Step4bCompressor(config=pipeline_config)
+            compression_stats = step4b.process_batch(merged_dir, compressed_dir)
+            
+            logger.info(f"✓ Step 4b completed: {compression_stats['processed']} files compressed")
+        
+        if step == '4c':
+            # Step 4c: LLM Video Summarization using DeepSeek-R1
+            logger.info("Running Step 4c: LLM Video Summarization")
+            
+            # Map model choice to full model name
+            llm_model_map = {
+                'deepseek-r1': 'deepseek-ai/deepseek-r1',
+                'gpt-oss-120b': 'openai/gpt-oss-120b',
+                'nemotron-49b': 'nvidia/llama-3.3-nemotron-super-49b-v1.5'
+            }
+            full_model_name = llm_model_map.get(llm_model, 'deepseek-ai/deepseek-r1')
+            
+            logger.info(f"  Model: {full_model_name}")
+            if nvidia_api_key:
+                logger.info(f"  API Key: Provided via CLI/environment")
+            else:
+                logger.info(f"  API Key: Using default embedded key")
+            
+            # Check for input files (prefer compressed, fallback to merged)
+            compressed_dir = pipeline_config.output_folder / "compressed_metadata"
+            merged_dir = pipeline_config.output_folder / "final_metadata"
+            
+            use_compressed = compressed_dir.exists() and list(compressed_dir.glob("*.json"))
+            
+            if not use_compressed and not merged_dir.exists():
+                logger.error("No input files found. Run Step 4 or Step 4b first.")
+                sys.exit(1)
+            
+            if use_compressed:
+                logger.info(f"  Input: compressed_metadata/ (Step 4b output)")
+            else:
+                logger.info(f"  Input: final_metadata/ (Step 4 output)")
+            
+            step4c = Step4cLLMSummarizer(
+                config=pipeline_config,
+                api_key=nvidia_api_key,
+                model=full_model_name
+            )
+            step4c_results = step4c.process(use_compressed=use_compressed)
+            
+            logger.info(f"✓ Step 4c completed: {step4c_results['successful']}/{step4c_results['total_files']} videos summarized")
+        
+        if step == '4d':
+            # Step 4d: Transcript Extraction (rule-based, no LLM)
+            logger.info("Running Step 4d: Transcript Extraction")
+            
+            from pipeline import Step4dTranscriptExtractor
+            
+            # Check for input files
+            if not pipeline_config.final_metadata_folder.exists():
+                logger.error("No input files found. Run Step 4 first.")
+                sys.exit(1)
+            
+            step4d = Step4dTranscriptExtractor(config=pipeline_config)
+            step4d_results = step4d.process()
+            
+            logger.info(f"✓ Step 4d completed: {step4d_results['successful']}/{step4d_results['total_files']} transcripts extracted")
+        
+        if step == '5a':
+            # Step 5a: Video Sequencing (LLM-based EDL generation)
+            logger.info("Running Step 5a: Video Sequencing")
+            
+            from pipeline import Step5aVideoSequencer
+            
+            # Check for input files
+            llm_summaries_folder = pipeline_config.output_folder / "llm_summaries"
+            if not llm_summaries_folder.exists() or not list(llm_summaries_folder.glob("*_summary.json")):
+                logger.error("No video summaries found. Run Step 4c first.")
+                sys.exit(1)
+            
+            step5a = Step5aVideoSequencer(
+                config=pipeline_config,
+                api_key=nvidia_api_key,
+                model=llm_model if llm_model else 'deepseek-ai/deepseek-r1'
+            )
+            step5a_results = step5a.process()
+            
+            if step5a_results:
+                logger.info(f"✓ Step 5a completed: {len(step5a_results.get('sequence', []))} videos sequenced")
+            else:
+                logger.error("✗ Step 5a failed")
+                sys.exit(1)
+        
+        if step == '5b':
+            # Step 5b: XML Generation (rule-based, frame-accurate)
+            logger.info("Running Step 5b: XML Generation")
+            
+            from pipeline import Step5bXMLGenerator
+            
+            # Check for input files
+            edl_folder = pipeline_config.output_folder / "edl"
+            edl_file = edl_folder / "edit_decision_list.json"
+            if not edl_file.exists():
+                logger.error("No EDL found. Run Step 5a first.")
+                sys.exit(1)
+            
+            step5b = Step5bXMLGenerator(config=pipeline_config)
+            step5b_results = step5b.process()
+            
+            if step5b_results.get('success'):
+                logger.info(f"✓ Step 5b completed: {step5b_results['output_file']}")
+            else:
+                logger.error("✗ Step 5b failed")
+                sys.exit(1)
         
         # Display completion message
         _display_completion(step, step1_results, step2_results, step3_results)
@@ -254,6 +444,7 @@ def _display_config(config: PipelineConfig):
 [bold]Device:[/bold] {config.whisper_config.device}
 [bold]Language:[/bold] {config.whisper_config.language if config.whisper_config.language else 'Auto-detect'}
 [bold]Language Pool:[/bold] {lang_pool_display}
+[bold]Vision Model:[/bold] {config.vision_config.model_type}
 [bold]Overwrite:[/bold] {config.overwrite}
     """
     console.print(Panel(config_text.strip(), title="[bold]Configuration[/bold]", border_style="blue"))

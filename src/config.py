@@ -1,4 +1,4 @@
-"""Configuration management for the Semantic Montage Engine."""
+"""Configuration management for the AI Video Editor Pipeline."""
 
 from pathlib import Path
 from typing import Optional
@@ -24,125 +24,66 @@ class WhisperConfig(BaseModel):
     word_timestamps: bool = Field(default=True, description="Generate word-level timestamps")
 
 
+class VisionModelConfig(BaseModel):
+    """Vision model configuration for Step 3."""
+    model_type: str = Field(default="qwen2vl", description="Vision model type: 'qwen2vl' or 'nvidia'")
+    # Qwen2-VL settings
+    qwen_model_name: str = Field(default="Qwen/Qwen2-VL-2B-Instruct", description="Qwen2-VL model ID")
+    use_quantization: bool = Field(default=True, description="Use 4-bit quantization for Qwen2-VL")
+    # NVIDIA API settings
+    nvidia_api_key: Optional[str] = Field(default=None, description="NVIDIA API key for cloud inference")
+    nvidia_model_name: str = Field(default="meta/llama-3.2-90b-vision-instruct", description="NVIDIA model name")
+
+
+class LLMConfig(BaseModel):
+    """LLM configuration for Step 4c summarization."""
+    model: str = Field(default="deepseek-ai/deepseek-r1", description="LLM model for video summarization")
+    base_url: str = Field(default="https://integrate.api.nvidia.com/v1", description="API base URL")
+    api_key: Optional[str] = Field(default=None, description="NVIDIA API key (or set NVIDIA_API_KEY env var)")
+    temperature: float = Field(default=0.6, description="Sampling temperature (0.0-1.0)")
+    top_p: float = Field(default=0.7, description="Top-p sampling parameter")
+    max_tokens: int = Field(default=4096, description="Maximum tokens in response")
+
+
 class KeyframeConfig(BaseModel):
-    """Keyframe extraction and scene detection configuration."""
+    """Keyframe extraction and VLM analysis configuration."""
     # Frame extraction settings
     interval_fps: float = Field(default=0.4, description="Frames per second for interval extraction (0.4 = every 2.5s)")
-    scene_threshold: float = Field(default=30.0, description="Histogram difference threshold for scene change detection")
-    min_frame_gap: float = Field(default=1.0, description="Minimum seconds between extracted frames")
-    max_frames_per_video: int = Field(default=25, description="Maximum frames to extract per video")
+    scene_threshold: float = Field(default=0.5, description="Bhattacharyya threshold for scene detection (0.0-1.0)")
+    motion_threshold: float = Field(default=5.0, description="Motion sensitivity for adaptive sampling")
+    min_frame_gap: float = Field(default=0.5, description="Minimum seconds between frames during motion")
+    max_frame_gap: float = Field(default=3.0, description="Maximum seconds between frames during static scenes")
+    max_frames_per_video: int = Field(default=50, description="Maximum frames to extract per video")
+    adaptive_mode: bool = Field(default=True, description="Enable adaptive motion-based sampling")
     
     # Storage settings
     jpeg_quality: int = Field(default=85, description="JPEG compression quality (50-100)")
     cleanup_temp: bool = Field(default=True, description="Automatically delete temp frames after processing")
     
-    # CLIP categories - ONLY what CLIP can visually detect
-    # Note: Audio quality, pacing, engagement, narrative flow will be analyzed by LLM in Step 5
+    # Legacy CLIP categories (kept for backwards compatibility - not used with Qwen2-VL)
     categories: dict[str, list[str]] = Field(default_factory=lambda: {
-        # People & presence (CLIP detects well)
-        "people": [
-            "person visible", "multiple people", "no people visible",
-            "person facing camera", "person looking away", "side profile",
-            "group of people", "crowd"
-        ],
-        # Actions & activities (CLIP detects well)
-        "actions": [
-            "speaking to camera", "talking", "gesturing with hands",
-            "pointing at something", "writing", "reading",
-            "typing on keyboard", "using phone", "holding object",
-            "walking", "sitting", "standing", "lying down",
-            "working on computer", "presenting", "demonstrating",
-            "eating", "drinking", "cooking",
-            "exercising", "dancing", "playing instrument",
-            "drawing", "painting", "crafting"
-        ],
-        # Facial expressions (CLIP can detect basic ones)
-        "expressions": [
-            "smiling", "laughing", "serious expression",
-            "surprised face", "thinking pose", "concentrated look",
-            "happy expression", "sad face", "angry expression",
-            "confused look", "excited face", "neutral expression"
-        ],
-        # Indoor environments (CLIP detects well)
-        "indoor_spaces": [
-            "bedroom", "living room", "kitchen", "bathroom",
-            "office", "workspace", "studio", "classroom",
-            "hallway"
-        ],
-        # Outdoor environments (CLIP detects well)
-        "outdoor_spaces": [
-            "outdoor scene", "street", "park", "garden",
-            "parking lot", "building exterior", "balcony",
-            "natural landscape", "urban environment"
-        ],
-        # Shot composition (CLIP understands framing)
+        # Legacy categories - kept for reference only
         "shot_types": [
-            "close-up shot", "extreme close-up", "medium shot",
-            "wide shot", "extreme wide shot"
+            "close-up", "medium-shot", "wide-shot", "extreme-close-up", "extreme-wide-shot"
         ],
-        # Objects - electronics (CLIP detects well)
-        "electronics": [
-            "laptop computer", "desktop computer", "computer screen visible",
-            "phone in hand", "tablet device", "camera",
-            "television", "monitor", "keyboard", "mouse",
-            "headphones"
+        "camera_angles": [
+            "eye-level", "high-angle", "low-angle", "birds-eye", "dutch-angle"
         ],
-        # Objects - furniture (CLIP detects well)
-        "furniture": [
-            "desk", "table", "chair", "bed visible",
-            "sofa", "shelves", "cabinet"
-        ],
-        # Objects - common items (CLIP detects well)
-        "items": [
-            "books visible", "papers or documents", "bag or backpack",
-            "bottle", "cup or mug", "food visible",
-            "clothes hanging", "mirror", "clock",
-            "plant or flowers", "picture frame", "lamp",
-            "pen or pencil", "notebook", "whiteboard",
-            "musical instrument", "art supplies"
-        ],
-        # Content type (CLIP can infer from visual style)
-        "content_type": [
-            "tutorial content", "vlog style", "review content",
-            "demonstration", "interview", "presentation",
-            "product showcase", "unboxing",
-            "cooking show", "fitness instruction", "makeup tutorial",
-            "travel content", "gaming content"
-        ],
-        # B-roll shot types (CLIP understands composition)
-        "broll_types": [
-            "establishing shot", "detail shot", "cutaway shot",
-            "insert shot", "montage sequence",
-            "text overlay", "logo visible", "brand visible"
-        ],
-        # Lighting (CLIP detects well)
-        "lighting": [
-            "well lit", "bright lighting", "dim lighting", "dark scene",
-            "natural light", "artificial light", "backlit"
-        ],
-        # Screen content (CLIP can read)
-        "screen_content": [
-            "text on screen", "code visible", "website visible",
-            "application interface", "presentation slides", "document visible"
-        ],
-        # Camera movement (CLIP can detect some)
-        "camera": [
-            "static camera", "camera moving", "panning shot",
-            "zooming in", "zooming out"
-        ],
-        # Environment details (CLIP detects well)
-        "details": [
-            "cluttered space", "organized space", "minimal background",
-            "busy background", "clean environment", "messy environment"
+        "camera_movement": [
+            "static", "panning", "tilting", "tracking", "handheld", "gimbal"
         ]
     })
     
-    confidence_threshold: float = Field(default=0.23, description="Minimum confidence to include CLIP tag")
+    # VLM Analysis settings (legacy - not actively used)
+    confidence_threshold: float = Field(default=0.23, description="Legacy CLIP confidence threshold (not used)")
+    max_tags_per_frame: int = Field(default=8, description="Legacy max tags setting (not used)")
     
     # Output optimization
-    save_embeddings: bool = Field(default=False, description="Save 512-dim embeddings (makes files large)")
-    max_tags_per_frame: int = Field(default=8, description="Maximum tags to keep per frame")
+    save_embeddings: bool = Field(default=False, description="Save embeddings (currently disabled)")
     compact_json: bool = Field(default=False, description="Use compact JSON format (single line)")
+    
+    # Parallel processing
+    max_workers: int = Field(default=2, description="Max parallel workers for VLM analysis (1-3 recommended)")
 
 
 class PipelineConfig(BaseModel):
@@ -153,7 +94,9 @@ class PipelineConfig(BaseModel):
     project_name: str = Field(default="AiEditor", description="Project name for output folder")
     audio_config: AudioConfig = Field(default_factory=AudioConfig)
     whisper_config: WhisperConfig = Field(default_factory=WhisperConfig)
+    vision_config: VisionModelConfig = Field(default_factory=VisionModelConfig)
     keyframe_config: KeyframeConfig = Field(default_factory=KeyframeConfig)
+    llm_config: LLMConfig = Field(default_factory=LLMConfig)
     video_extensions: list[str] = Field(default=[".mp4", ".mov", ".avi", ".mkv"])
     overwrite: bool = Field(default=False, description="Overwrite existing files")
     
@@ -163,6 +106,9 @@ class PipelineConfig(BaseModel):
     metadata_folder: Path = None  # type: ignore
     visual_tags_folder: Path = None  # type: ignore
     final_metadata_folder: Path = None  # type: ignore
+    compressed_metadata_folder: Path = None  # type: ignore
+    llm_summaries_folder: Path = None  # type: ignore
+    transcripts_folder: Path = None  # type: ignore
     
     def __init__(self, **data):
         super().__init__(**data)
@@ -184,6 +130,9 @@ class PipelineConfig(BaseModel):
         self.metadata_folder = self.output_folder / "metadata"
         self.visual_tags_folder = self.output_folder / "visual_tags"
         self.final_metadata_folder = self.output_folder / "final_metadata"
+        self.compressed_metadata_folder = self.output_folder / "compressed_metadata"
+        self.llm_summaries_folder = self.output_folder / "llm_summaries"
+        self.transcripts_folder = self.output_folder / "transcripts"
         
         # Create directories with proper permissions
         try:
@@ -193,6 +142,9 @@ class PipelineConfig(BaseModel):
             self.metadata_folder.mkdir(parents=True, exist_ok=True)
             self.visual_tags_folder.mkdir(parents=True, exist_ok=True)
             self.final_metadata_folder.mkdir(parents=True, exist_ok=True)
+            self.compressed_metadata_folder.mkdir(parents=True, exist_ok=True)
+            self.llm_summaries_folder.mkdir(parents=True, exist_ok=True)
+            self.transcripts_folder.mkdir(parents=True, exist_ok=True)
             
             # Create a README in the output folder for documentation
             readme_path = self.output_folder / "README.md"
@@ -226,9 +178,7 @@ The original video files in the parent directory are never modified.
 
 
 class Config:
-    """Global configuration singleton."""
-    _instance: Optional[PipelineConfig] = None
-    
+    max_workers: int = Field(default=2, description="Max parallel workers for VLM analysis (1-3 recommended)")
     @classmethod
     def set(cls, config: PipelineConfig):
         """Set the global configuration."""

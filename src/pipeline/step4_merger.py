@@ -48,14 +48,17 @@ class Step4Merger:
                 merged_data = self._merge_single_video(video_id, video_path)
                 
                 if merged_data:
-                    # Save merged timeline
+                    # Save merged timeline (FULL VERSION - no data loss)
                     output_file = self.output_folder / f"{video_id}_merged.json"
                     with open(output_file, 'w', encoding='utf-8') as f:
                         json.dump(merged_data, f, indent=2, ensure_ascii=False)
                     
                     results["merged_successfully"] += 1
                     results["merged_files"].append(str(output_file))
-                    logger.info(f"✓ Merged data saved to {output_file.name}")
+                    
+                    # Calculate file size
+                    file_size_kb = output_file.stat().st_size / 1024
+                    logger.info(f"✓ Merged data saved to {output_file.name} ({file_size_kb:.1f} KB)")
                 else:
                     results["failed"] += 1
                     logger.warning(f"✗ Failed to merge {video_id} - missing input files")
@@ -117,8 +120,13 @@ class Step4Merger:
         video_path: Path
     ) -> Dict[str, Any]:
         """
-        Create a compressed unified timeline optimized for LLM token efficiency.
-        Preserves all critical information while reducing redundancy.
+        Create a unified timeline using VISUAL KEYFRAMES as the primary backbone.
+        Speech is overlaid on the visual timeline where it exists.
+        
+        Logic:
+        1. Visual keyframes define the timeline structure (what's happening)
+        2. Speech segments are matched to overlapping keyframes
+        3. If no speech at a keyframe → marked as "[no speech]"
         
         Args:
             transcription_data: Audio transcription with word timestamps
@@ -127,102 +135,234 @@ class Step4Merger:
             video_path: Path to original video
             
         Returns:
-            Compressed unified timeline dictionary
+            Unified timeline dictionary
         """
         # Extract segments from transcription
         segments = transcription_data.get("segments", [])
         
-        # Extract visual timeline
+        # Extract visual timeline (PRIMARY DRIVER)
         visual_timeline = visual_data.get("timeline", [])
         
-        # Create compressed timeline entries
+        if not visual_timeline:
+            logger.warning(f"No visual keyframes found for {video_id}")
+            return self._create_empty_timeline(video_id, video_path, transcription_data)
+        
+        # Create timeline entries - ONE PER KEYFRAME
         timeline = []
         
-        # Process each transcription segment
-        for segment in segments:
-            start = segment.get("start", 0.0)
-            end = segment.get("end", 0.0)
-            text = segment.get("text", "").strip()
+        # Process each VISUAL KEYFRAME (primary loop)
+        for keyframe in visual_timeline:
+            timestamp = keyframe.get("timestamp", 0.0)
             
-            if not text:  # Skip empty segments
-                continue
+            # Find overlapping speech segment(s) at this timestamp
+            matching_speech = self._find_speech_at_timestamp(segments, timestamp)
             
-            # Get word timing for silence trimming
-            words = segment.get("words", [])
-            first_word = words[0] if words else None
-            last_word = words[-1] if words else None
-            
-            # Find and aggregate visual frames in this time range
-            visual_summary = self._aggregate_visual_frames(
-                visual_timeline, 
-                start, 
-                end
-            )
-            
-            # Create compressed timeline entry
+            # Extract keyframe visual data
             entry = {
-                "start": start,
-                "end": end,
-                "duration": round(end - start, 2),
+                "timestamp": round(timestamp, 2),
                 
-                # COMPRESSED TRANSCRIPT: Just text + trim boundaries
-                "dialogue": text,
-                "trim_points": {
-                    "first_word_start": first_word.get("start") if first_word else start,
-                    "last_word_end": last_word.get("end") if last_word else end
+                # SPEECH: May be present or absent
+                "dialogue": matching_speech.get("text", None) if matching_speech else None,
+                "has_speech": matching_speech is not None,
+                
+                # Word-level timing (for trim points if speech exists)
+                "speech_timing": {
+                    "segment_start": matching_speech.get("start") if matching_speech else None,
+                    "segment_end": matching_speech.get("end") if matching_speech else None,
+                    "first_word_start": self._get_first_word_time(matching_speech),
+                    "last_word_end": self._get_last_word_time(matching_speech)
+                } if matching_speech else None,
+                
+                # VISUAL: Rich Qwen2-VL analysis
+                "visual": {
+                    "description": keyframe.get("description", ""),
+                    "objects": keyframe.get("objects", []),
+                    "people": keyframe.get("people", {}),
+                    "scene": keyframe.get("scene", {}),
+                    "camera": keyframe.get("camera", {}),
+                    "mood": keyframe.get("mood", ""),
+                    "activity": keyframe.get("activity", ""),
+                    "shot_type": keyframe.get("shot_type", "unknown"),
+                    "frame_type": keyframe.get("frame_type", "unknown"),
+                    "technical": keyframe.get("technical", {})
                 },
                 
-                # COMPRESSED VISUAL: Aggregated summary instead of all frames
-                "visual": visual_summary,
-                
-                # LLM ANALYSIS PLACEHOLDERS
+                # LLM ANALYSIS PLACEHOLDERS (Step 5 fills these)
                 "analysis": {
-                    "roll_type": None,  # "a-roll" or "b-roll"
+                    "roll_type": None,  # "a-roll" (talking head) or "b-roll" (visuals/cutaway)
                     "importance_score": None,  # 0.0-1.0
                     "keep_in_edit": None,  # true/false
-                    "edit_quality": [],  # ["good_take", "filler_words", etc.]
-                    "suggested_trim_start": start,
-                    "suggested_trim_end": end
+                    "edit_quality": [],  # ["good_take", "filler_words", "umm_ahh", etc.]
+                    "suggested_action": None  # "keep", "trim", "remove"
                 }
             }
             
             timeline.append(entry)
         
-        # Create final compressed structure
+        # Calculate statistics
+        total_keyframes = len(timeline)
+        keyframes_with_speech = sum(1 for entry in timeline if entry["has_speech"])
+        keyframes_without_speech = total_keyframes - keyframes_with_speech
+        
+        # Get video duration from Step 1 metadata if available
+        video_duration = visual_data.get("duration", 0.0)
+        if video_duration == 0.0:
+            video_duration = transcription_data.get("duration", 0.0)
+        
+        # Get complete metadata from Step 1 (via visual_data)
+        video_metadata = {
+            "duration": round(video_duration, 2),
+            "width": visual_data.get("width", 0),
+            "height": visual_data.get("height", 0),
+            "fps": visual_data.get("fps", 0),
+            "codec": visual_data.get("codec", "unknown"),
+            "bitrate": visual_data.get("bitrate", 0)
+        }
+        
+        # Create final structure
         merged_data = {
             "video_id": video_id,
             "video_path": str(video_path.absolute()),
-            "duration": round(transcription_data.get("duration", visual_data.get("duration", 0.0)), 2),
-            "language": transcription_data.get("language", "unknown"),
-            "total_segments": len(timeline),
             
-            # COMPRESSED TIMELINE
+            # PRESERVE ALL METADATA - No data loss
+            "metadata": video_metadata,
+            "language": transcription_data.get("language", "unknown"),
+            
+            # TIMELINE: Visual keyframes with optional speech overlay
             "timeline": timeline,
             
-            # SUMMARY STATS
+            # STATISTICS
             "summary": {
-                "total_speaking_time": round(sum(entry["duration"] for entry in timeline), 2),
-                "segments_with_person": sum(1 for entry in timeline if entry["visual"]["has_person"]),
-                "segments_with_face": sum(1 for entry in timeline if entry["visual"]["has_face"]),
-                "avg_segment_duration": round(sum(entry["duration"] for entry in timeline) / len(timeline), 2) if timeline else 0
+                "total_keyframes": total_keyframes,
+                "keyframes_with_speech": keyframes_with_speech,
+                "keyframes_without_speech": keyframes_without_speech,
+                "speech_coverage": round(keyframes_with_speech / total_keyframes * 100, 1) if total_keyframes > 0 else 0,
+                "avg_keyframe_gap": round(video_duration / total_keyframes, 2) if total_keyframes > 0 else 0,
+                "video_duration": round(video_duration, 2),
+                "total_speech_segments": len(segments)
             },
             
-            # REFERENCE TO FULL DATA (for detailed analysis in later steps)
+            # PRESERVE FULL WORD-LEVEL DATA - No loss
+            "full_transcription": {
+                "segments": segments,  # Complete word timestamps preserved
+                "language": transcription_data.get("language", "unknown"),
+                "note": "Complete word-level timing data for precise editing"
+            },
+            
+            # REFERENCE TO SOURCE FILES
             "source_files": {
                 "full_transcription": f"transcriptions/{video_id}_audio_transcription.json",
-                "full_visual_tags": f"visual_tags/{video_id}.json",
-                "note": "Refer to source files for complete word timestamps and individual frame details"
+                "full_visual_tags": f"visual_tags/{video_id}.json"
             },
             
             "processing": {
                 "step": 4,
-                "status": "compressed_merge",
-                "optimization": "5x token reduction while preserving all critical info",
-                "ready_for_llm_analysis": True
+                "status": "visual_primary_timeline",
+                "note": "Timeline driven by visual keyframes, speech overlaid where present. ALL data preserved - no loss.",
+                "ready_for_llm_analysis": True,
+                "next_step": "Step 4b will create compressed version for token efficiency"
             }
         }
         
         return merged_data
+    
+    def _find_speech_at_timestamp(self, segments: List[Dict], timestamp: float) -> Optional[Dict]:
+        """
+        Find speech segment that overlaps with a given timestamp.
+        
+        Args:
+            segments: List of transcription segments
+            timestamp: Time in seconds
+            
+        Returns:
+            Matching segment dict or None
+        """
+        for segment in segments:
+            start = segment.get("start", 0.0)
+            end = segment.get("end", 0.0)
+            
+            # Check if timestamp falls within this segment
+            if start <= timestamp <= end:
+                return segment
+        
+        return None
+    
+    def _get_first_word_time(self, segment: Optional[Dict]) -> Optional[float]:
+        """Get timestamp of first word in segment."""
+        if not segment:
+            return None
+        
+        words = segment.get("words", [])
+        if words:
+            return words[0].get("start")
+        
+        return segment.get("start")
+    
+    def _get_last_word_time(self, segment: Optional[Dict]) -> Optional[float]:
+        """Get timestamp of last word in segment."""
+        if not segment:
+            return None
+        
+        words = segment.get("words", [])
+        if words:
+            return words[-1].get("end")
+        
+        return segment.get("end")
+    
+    def _create_empty_timeline(
+        self, 
+        video_id: str, 
+        video_path: Path, 
+        transcription_data: Dict
+    ) -> Dict[str, Any]:
+        """Create timeline when no visual keyframes available (fallback)."""
+        logger.warning(f"Creating audio-only timeline for {video_id}")
+        
+        segments = transcription_data.get("segments", [])
+    def _create_empty_timeline(
+        self, 
+        video_id: str, 
+        video_path: Path, 
+        transcription_data: Dict
+    ) -> Dict[str, Any]:
+        """Create timeline when no visual keyframes available (fallback)."""
+        logger.warning(f"Creating audio-only timeline for {video_id}")
+        
+        return {
+            "video_id": video_id,
+            "video_path": str(video_path.absolute()),
+            
+            # PRESERVE METADATA
+            "metadata": {
+                "duration": round(transcription_data.get("duration", 0.0), 2),
+                "note": "No visual keyframes available - audio-only timeline"
+            },
+            "language": transcription_data.get("language", "unknown"),
+            
+            "timeline": timeline,
+            
+            "summary": {
+                "total_keyframes": len(timeline),
+                "keyframes_with_speech": len(timeline),
+                "keyframes_without_speech": 0,
+                "speech_coverage": 100.0,
+                "video_duration": round(transcription_data.get("duration", 0.0), 2),
+                "total_speech_segments": len(segments)
+            },
+            
+            # PRESERVE FULL WORD-LEVEL DATA
+            "full_transcription": {
+                "segments": segments,
+                "language": transcription_data.get("language", "unknown"),
+                "note": "Complete word-level timing data preserved"
+            },
+            
+            "processing": {
+                "step": 4,
+                "status": "audio_only_timeline",
+                "note": "No visual keyframes available - audio segments only. ALL data preserved."
+            }
+        }
     
     def _aggregate_visual_frames(
         self, 

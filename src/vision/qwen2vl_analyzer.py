@@ -12,7 +12,6 @@ os.environ.setdefault("TORCHVISION_DISABLE_NMS_BACKEND", "1")
 
 from transformers import Qwen2VLForConditionalGeneration, AutoProcessor, BitsAndBytesConfig
 from qwen_vl_utils import process_vision_info
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
@@ -40,9 +39,12 @@ class Qwen2VLAnalyzer:
             confidence_threshold: Minimum confidence for detections (not used currently)
             use_quantization: Use 4-bit quantization to reduce memory (recommended)
         """
-        self.device = device if torch.cuda.is_available() else "cpu"
-        if self.device == "cpu" and device == "cuda":
-            logger.warning("CUDA requested but not available, falling back to CPU")
+        if device == "cuda" and not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA requested but no compatible GPU detected. Use --device cpu if you want a CPU run."
+            )
+
+        self.device = "cuda" if device == "cuda" else "cpu"
         
         logger.info(f"Loading Qwen2-VL model: {model_name} on {self.device}")
         if use_quantization and self.device == "cuda":
@@ -90,14 +92,13 @@ class Qwen2VLAnalyzer:
         # Analysis prompt template
         self.analysis_prompt = """Analyze this video frame and provide a detailed JSON response with the following structure:
 {
-  "description": "2-3 sentence detailed description of what's happening in this frame. Include context about the scene, people's actions, objects, and overall atmosphere.",
+  "description": "2 sentence detailed description of what's happening in this frame. Include context about the scene, people's actions, objects, and overall atmosphere. and what is happening.",
   "people": {
     "count": 0,
     "visible": false,
     "faces_visible": 0,
     "actions": ["action1", "action2"],
-    "expressions": ["expression1", "expression2"],
-    "looking_at": "camera/away/down"
+    "expressions": ["expression1", "expression2"] 
   },
   "scene": {
     "location_type": "bedroom/office/street/etc",
@@ -111,13 +112,7 @@ class Qwen2VLAnalyzer:
     "angle": "eye-level/high-angle/low-angle",
     "movement": "static/panning/handheld"
   },
-  "mood": "emotional tone",
-  "text_content": {
-    "banner": "text on banners",
-    "signs": "text on signs/posters",
-    "labels": "text on product labels",
-    "other": "any other visible text"
-  }
+  "mood": "emotional tone" 
 }
 
 STRICT RULES:
@@ -125,11 +120,9 @@ STRICT RULES:
 2. people = single object (NOT array)
 3. actions/expressions = arrays of strings
 4. scene.description = detailed environment/objects/background description
-5. text_content = object with actual text content (read all visible text)
-6. For text_content: If no text for a category, use empty string ""
-7. NO markdown code blocks
-8. NO explanations outside JSON
-9. Start with { end with }S
+5. NO markdown code blocks
+6. NO explanations outside JSON
+7. Start with { end with }
 """
     
     def build_prompt(self, video_context: Optional[Dict] = None, frame_context: Optional[Dict] = None) -> str:
@@ -196,11 +189,16 @@ STRICT RULES:
         Returns:
             Dict with comprehensive scene analysis
         """
+        import time
+        timings = {}
+        t_start = time.time()
+        
         try:
             frame_path = Path(frame_path)
             
             # Load and resize image for faster VLM processing
             # Vision encoders work well with smaller images (336p is optimal for most VLMs)
+            t_img_start = time.time()
             image = Image.open(frame_path).convert("RGB")
             
             # Resize to max 336px on shortest side (maintains aspect ratio)
@@ -210,11 +208,15 @@ STRICT RULES:
                 new_width = int(width * scale)
                 new_height = int(height * scale)
                 image = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+            timings['image_load_resize'] = time.time() - t_img_start
             
             # Build prompt with context
+            t_prompt = time.time()
             prompt = self.build_prompt(video_context, frame_context)
+            timings['prompt_build'] = time.time() - t_prompt
             
             # Prepare message for Qwen2-VL (use PIL image directly instead of file path)
+            t_prep = time.time()
             messages = [
                 {
                     "role": "user",
@@ -245,20 +247,26 @@ STRICT RULES:
                 padding=True,
                 return_tensors="pt"
             )
+            timings['tokenization'] = time.time() - t_prep
             
             # Move to device
+            t_device = time.time()
             inputs = inputs.to(self.device)
+            timings['device_transfer'] = time.time() - t_device
             
             # Generate analysis
+            t_gen = time.time()
             with torch.no_grad():
                 generated_ids = self.model.generate(
                     **inputs,
-                    max_new_tokens=384,  # Balanced for description + JSON (reduced from 512)
+                    max_new_tokens=256,  # Enough for complete JSON with 2-3 sentence descriptions
                     do_sample=False,  # Greedy decoding for consistent JSON structure
                     use_cache=True  # Enable KV cache for faster generation
                 )
+            timings['generation'] = time.time() - t_gen
             
             # Decode output
+            t_decode = time.time()
             generated_ids_trimmed = [
                 out_ids[len(in_ids):] 
                 for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
@@ -269,13 +277,31 @@ STRICT RULES:
                 skip_special_tokens=True,
                 clean_up_tokenization_spaces=False
             )[0]
+            timings['decoding'] = time.time() - t_decode
             
             # Parse JSON response
+            t_parse = time.time()
             analysis = self._parse_json_response(output_text)
+            timings['json_parse'] = time.time() - t_parse
             
             # Add metadata
             analysis["frame_path"] = frame_path.as_posix()
             analysis["model"] = "qwen2-vl"
+            
+            timings['total'] = time.time() - t_start
+            
+            # Log detailed timing breakdown
+            logger.debug(
+                f"Frame analysis timing: "
+                f"img={timings['image_load_resize']:.3f}s, "
+                f"prompt={timings['prompt_build']:.3f}s, "
+                f"token={timings['tokenization']:.3f}s, "
+                f"device={timings['device_transfer']:.3f}s, "
+                f"gen={timings['generation']:.3f}s, "
+                f"decode={timings['decoding']:.3f}s, "
+                f"parse={timings['json_parse']:.3f}s, "
+                f"TOTAL={timings['total']:.3f}s"
+            )
             
             return analysis
             
@@ -286,14 +312,11 @@ STRICT RULES:
     def analyze_batch(self, frame_paths: List[Union[Path, str]], max_workers: int = 1, 
                      video_context: Optional[Dict] = None, frame_contexts: Optional[List[Dict]] = None) -> List[Dict]:
         """
-        Analyze multiple frames with parallel processing and progress bar.
-        
-        Uses ThreadPoolExecutor for parallel GPU inference (2-4 workers recommended).
-        More workers = faster but higher GPU memory usage.
+        Analyze multiple frames sequentially with progress bar.
         
         Args:
             frame_paths: List of paths to frame images
-            max_workers: Number of parallel workers (default: 2)
+            max_workers: Ignored (kept for backward compatibility)
             video_context: Optional dict with video-level info (duration, resolution, etc.)
             frame_contexts: Optional list of dicts with per-frame info (frame_number, timestamp, etc.)
             
@@ -301,30 +324,22 @@ STRICT RULES:
             List of analysis dicts in original order
         """
         total = len(frame_paths)
-        logger.info(f"Analyzing {total} frames with {max_workers} parallel workers...")
+        logger.info(f"Analyzing {total} frames sequentially...")
         
-        # Use ThreadPoolExecutor for parallel processing
-        results = [None] * total  # Pre-allocate to maintain order
+        # Process frames sequentially
+        results = []
         
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            # Submit all tasks with context
-            future_to_idx = {}
+        with tqdm(total=total, desc="VLM Analysis", unit="frame") as pbar:
             for idx, frame_path in enumerate(frame_paths):
-                # Get frame-specific context if provided
-                frame_ctx = frame_contexts[idx] if frame_contexts and idx < len(frame_contexts) else None
-                future = executor.submit(self.analyze_frame, frame_path, video_context, frame_ctx)
-                future_to_idx[future] = idx
-            
-            # Process results with progress bar
-            with tqdm(total=total, desc="VLM Analysis", unit="frame") as pbar:
-                for future in as_completed(future_to_idx):
-                    idx = future_to_idx[future]
-                    try:
-                        results[idx] = future.result()
-                    except Exception as e:
-                        logger.error(f"Error processing frame {idx}: {e}")
-                        results[idx] = self._get_error_response(frame_paths[idx], str(e))
-                    pbar.update(1)
+                try:
+                    # Get frame-specific context if provided
+                    frame_ctx = frame_contexts[idx] if frame_contexts and idx < len(frame_contexts) else None
+                    result = self.analyze_frame(frame_path, video_context, frame_ctx)
+                    results.append(result)
+                except Exception as e:
+                    logger.error(f"Error processing frame {idx}: {e}")
+                    results.append(self._get_error_response(frame_path, str(e)))
+                pbar.update(1)
         
         return results
     

@@ -1,4 +1,4 @@
-"""Step 3: Visual Tagging Pipeline - Extract keyframes and analyze with Qwen2-VL."""
+"""Step 3: Visual Tagging Pipeline - Extract keyframes and analyze with VLM."""
 
 import json
 import logging
@@ -11,12 +11,13 @@ import torch
 from config import Config, PipelineConfig
 from utils.keyframe_extractor import KeyframeExtractor
 from vision.qwen2vl_analyzer import Qwen2VLAnalyzer
+from vision.nvidia_analyzer import NVIDIAAnalyzer
 
 logger = logging.getLogger(__name__)
 
 
 class Step3VisualTagging:
-    """Step 3: Extract keyframes and generate visual tags using Qwen2-VL."""
+    """Step 3: Extract keyframes and generate visual tags using vision models."""
     
     def __init__(self, config: PipelineConfig):
         """Initialize visual tagging pipeline."""
@@ -40,13 +41,15 @@ class Step3VisualTagging:
         # Don't initialize VLM analyzer yet - lazy load only when needed
         self.analyzer = None
         self._device = None
+        self._model_type = config.vision_config.model_type
         
         # Determine device for VLM (but don't load model yet)
         import torch
         device = config.whisper_config.device
-        if device == 'cuda' and not torch.cuda.is_available():
-            device = 'cpu'
-            logger.warning("CUDA not available, will use CPU for Qwen2-VL if needed")
+        if self._model_type == 'qwen2vl' and device == 'cuda' and not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA requested for Step 3 but no GPU is available. Re-run with --device cpu if you want a CPU execution."
+            )
         self._device = device
         
         # Temp frames directory
@@ -59,12 +62,33 @@ class Step3VisualTagging:
     def _ensure_analyzer_loaded(self):
         """Lazy load VLM analyzer only when needed (Phase 3b or 'all')."""
         if self.analyzer is None:
-            logger.info("Loading Qwen2-VL model for analysis...")
-            self.analyzer = Qwen2VLAnalyzer(
-                model_name="Qwen/Qwen2-VL-2B-Instruct",
-                device=self._device
-            )
-            logger.info("✓ VLM model loaded successfully")
+            vision_cfg = self.config.vision_config
+            
+            if self._model_type == 'nvidia':
+                # Load NVIDIA API analyzer
+                if not vision_cfg.nvidia_api_key:
+                    raise ValueError(
+                        "NVIDIA API key is required. Set it via --nvidia-api-key or in config"
+                    )
+                logger.info(f"Initializing NVIDIA API analyzer: {vision_cfg.nvidia_model_name}")
+                self.analyzer = NVIDIAAnalyzer(
+                    api_key=vision_cfg.nvidia_api_key,
+                    model_name=vision_cfg.nvidia_model_name
+                )
+                logger.info("✓ NVIDIA analyzer initialized successfully")
+                
+            elif self._model_type == 'qwen2vl':
+                # Load local Qwen2-VL model
+                logger.info(f"Loading Qwen2-VL model: {vision_cfg.qwen_model_name} on {self._device}")
+                self.analyzer = Qwen2VLAnalyzer(
+                    model_name=vision_cfg.qwen_model_name,
+                    device=self._device,
+                    use_quantization=vision_cfg.use_quantization
+                )
+                logger.info("✓ Qwen2-VL model loaded successfully")
+                
+            else:
+                raise ValueError(f"Unknown vision model type: {self._model_type}")
     
     def process(self, step1_results: Optional[Dict] = None, phase: str = 'all') -> Dict:
         """
@@ -299,8 +323,8 @@ class Step3VisualTagging:
                 }
                 frame_contexts.append(frame_ctx)
             
-            # TEMP: Use 1 worker - ThreadPoolExecutor + GPU has GIL issues causing 75s/frame slowdown
-            max_workers = 1
+            # TEMP: Use 2 workers - ThreadPoolExecutor + GPU has GIL issues causing 75s/frame slowdown
+            max_workers = 2
             vlm_results = self.analyzer.analyze_batch(
                 frame_paths, 
                 max_workers=max_workers,

@@ -12,9 +12,13 @@ Input: Video Files (.mp4, .mov, .avi)
     ↓
 [Step 3: Visual Analysis] → Qwen2-VL → Rich scene understanding
     ↓
-[Step 4: Audio-Visual Merge] → Compressed timeline (5x token reduction)
+[Step 4: Audio-Visual Merge] → Visual-primary timeline + full metadata
     ↓
-[Step 5: LLM A-roll Assembly] → Claude/GPT → Editing decisions
+[Step 4b: Timeline Compression] → Fuzzy segmentation (80% size reduction)
+    ↓
+[Step 4c: LLM Video Summary] → Short narrative + A-roll/B-roll classification
+    ↓
+[Step 5: LLM Editing Decisions] → Frame-level keep/cut decisions
     ↓
 [Step 6: B-roll Matching] → Keyword search + visual similarity
     ↓
@@ -39,13 +43,43 @@ Output: project_timeline.fcpxml (ready to import)
   * Phase 3b: Parallel VLM analysis (2-3 workers, ~2-3x speedup)
   * Context injection: Video/frame metadata in prompts
   * Rich descriptions: 2-3 sentence narratives + structured JSON
-- **Step 4**: Compressed merger (36 files, 7KB avg, 79% token reduction)
+- **Step 4**: Audio-Visual Merger (31/36 videos, visual-primary timeline)
+  * Timeline driven by keyframes (not audio segments)
+  * Zero data loss: Full metadata + word-level transcription preserved
+  * Output: 3.9-105 KB per video (~35 KB avg), final_metadata/*.merged.json
+  * Edge cases: Sparse audio, silent videos, blurry frames handled
+- **Step 4b**: Timeline Compression (30/31 videos, fuzzy segmentation)
+  * Frame aggregation: 25 keyframes → 6-8 segments (70% reduction)
+  * Removed: Individual words, per-frame edge_density, lighting, resolution
+  * Global metadata: Resolution + avg edge density at top level
+  * Speech timeline: Separate full-sentence timeline (no word-level)
+  * Compression: 53 KB → 6-10 KB (80-85% reduction)
+  * Output: 1.6-21 KB per video (~7 KB avg), compressed_metadata/*.compressed.json
 
 ### 🔄 In Progress:
-- **Step 3 Testing**: Validating context-aware prompts and parallel processing on full dataset
+- None
 
 ### ⏳ Pending:
-- **Step 5**: LLM A-roll assembly
+- **Step 4c**: LLM Video Summary (TODO)
+  * Input: Step 4b compressed timeline (~7 KB per video)
+  * Process: LLM generates concise video summary with:
+    - Short narrative description of entire video (2-3 sentences)
+    - Primary technical details (resolution, duration, language, speech coverage %)
+    - A-roll/B-roll classification for each segment
+    - In-depth recognition: Person continuity, location consistency, activity flow
+    - Compressed timeline: Start/end times with dialogue + activity description
+  * Output: Ultra-compressed summary (~2-3 KB) for fast LLM context loading
+  * Goal: Enable Step 5 to process 10-15 videos in single LLM call (vs 1-2 with Step 4b)
+  * **API Rate Limiting Strategy (Round Robin)**:
+    - Free tier limitation: ~15 RPM per Google account
+    - Solution: Rotate between 3 Google accounts (Account A/B/C with Key 1/2/3)
+    - Effective throughput: 45 RPM total (3x speedup)
+    - Key Manager: Round-robin rotation with automatic failover on rate limit
+    - Architecture: Account A (Key 1) → Account B (Key 2) → Account C (Key 3) → repeat
+- **Step 5**: LLM Frame-Level Editing Decisions
+  * Input: Step 4c summaries (batch of videos)
+  * Process: LLM decides keep/cut for each segment across multiple videos
+  * Output: Editing decisions with importance scores and rationale
 - **Steps 6-10**: B-roll, music, audio, color, XML export
 
 ## Data Flow
@@ -67,16 +101,22 @@ Output: {segments: [{text, start, end, words}], language}
 Input: video_path
 Output: {frames: [{timestamp, objects, scene, people, activity, camera, mood}]}
 
-Step 3 Details (Qwen2-VL Integration):
-- Model: Qwen2-VL-2B-Instruct (4.4GB, GPU-accelerated)
+Step 3 Details (Vision Model Integration):
+- **Vision Models**: Two options with identical output
+  * **Qwen2-VL-2B-Instruct** (default): Local GPU inference, 4.4GB model, free
+  * **NVIDIA Llama 3.2 90B Vision**: Cloud API inference, higher quality, requires API key
+- **Model Selection**: `--vision-model qwen2vl` (default) or `--vision-model nvidia`
+- **Prompt**: Identical context-aware prompts for both models ensure consistent JSON structure
 - Keyframe Extraction: Adaptive HSV+Bhattacharyya scene detection
   * Motion checking: 4 FPS (6x faster than per-frame)
   * Scene threshold: 0.5 (normalized Bhattacharyya distance)
   * Debounce duration: 0.5s (persistence filter for false positives)
   * Static interval: 2s (mandatory frame every 2 seconds)
   * Frame limits: 15-25 frames/video (adaptive based on duration)
-- VLM Analysis: 2-5 seconds/frame on RTX 3060 6GB (sequential), ~1-2 sec/frame (parallel)
-- Processing Time: Phase 3a ~1-2 min, Phase 3b ~10-20 min (parallel processing, 36 videos)
+- VLM Analysis: 
+  * Qwen2-VL: 1-2 sec/frame on RTX 3060 6GB (parallel processing)
+  * NVIDIA API: 2-3 sec/frame (cloud inference)
+- Processing Time: Phase 3a ~1-2 min, Phase 3b ~10-30 min (36 videos)
 - Structure Normalization: Type validation layer ensures consistent JSON output
 
 **Step 3 Architecture (3a + 3b Split):**
@@ -131,16 +171,41 @@ Known Issues:
 - Type inconsistencies (normalization layer fixes: objects→strings, text_visible→list, etc.)
 ```
 
-### Step 4 → Step 5:
+### Step 4 → Step 4b → Step 4c → Step 5:
 ```
-Input: transcription + visual_tags
-Output: {timeline: [{dialogue, trim_points, visual, analysis}]}
-Format: Compressed (10k tokens/video)
+Step 4 Output (Visual-Primary Timeline):
+- File: final_metadata/{video_id}_merged.json (~35 KB avg)
+- Structure: {metadata, timeline: [{timestamp, dialogue, visual, speech_timing}], full_transcription}
+- Zero data loss: Complete word-level transcription + all Qwen2-VL analysis preserved
+
+Step 4b Output (Compressed Segments):
+- File: compressed_metadata/{video_id}_compressed.json (~7 KB avg, 80% reduction)
+- Structure: {metadata, speech_timeline, visual_segments: [{start, end, description, dialogue, people, scene, camera}]}
+- Removed: Individual words, per-frame resolution/edge_density, lighting field
+- Aggregation: Consecutive similar frames merged using fuzzy logic (shot type, person visibility, speech boundaries)
+
+Step 4c Output (LLM Video Summary) - TODO:
+- File: video_summaries/{video_id}_summary.json (~2-3 KB target)
+- Structure: {
+    video_narrative: "Short 2-3 sentence description",
+    technical: {duration, resolution, language, speech_coverage_percent},
+    segments: [{start, end, roll_type: "a-roll"|"b-roll", activity, has_speech}],
+    recognition: {person_continuity, location_consistency, primary_activity}
+  }
+- Goal: Ultra-compact format for batch LLM processing in Step 5
+
+Step 5 Input (Batch Processing):
+- Input: 10-15 video summaries from Step 4c in single LLM context
+- Output: Editing decisions with keep/cut, importance scores, transitions
 ```
 
 ## Key Design Decisions
 
-1. **Token Optimization**: Step 4 compresses data 5x (50k→10k tokens/video) to fit more videos in LLM context
+1. **Token Optimization Strategy**:
+   - Step 4: Zero data loss (35 KB avg) - source of truth with full metadata
+   - Step 4b: Fuzzy segmentation (7 KB avg, 80% reduction) - compressed timeline for analysis
+   - Step 4c (TODO): LLM summarization (2-3 KB target, 95% reduction) - ultra-compact for batch processing
+   - Goal: Process 10-15 videos in single Step 5 LLM call vs 1-2 videos with Step 4b alone
 2. **Multi-language Support**: Language pool [en, hi, te] with auto-detection
 3. **VLM-first Architecture**: Qwen2-VL-2B-Instruct provides rich semantic understanding in single model
    - Replaces multi-model approach (CLIP + YOLO + MediaPipe)
@@ -194,15 +259,24 @@ Format: Compressed (10k tokens/video)
 
 ---
 
-**Last Updated**: December 12, 2025 - Step 3 context-aware VLM processing complete
-- **Step 3 Phase Split**: 3a (frame extraction) + 3b (VLM analysis) implemented with `--phase` parameter
-- **Lazy VLM Loading**: Model only loads for Phase 3b/all (saves 4.4GB for 3a)
-- **Parallel VLM Processing**: ThreadPoolExecutor with 2-3 workers (~2-3x speedup, 30-60 min → 10-20 min)
-- **Context-Aware Prompts**: VLM receives video metadata (duration, resolution, fps) + frame context (number, timestamp, type, blur)
-- **Rich Descriptions**: Added 2-3 sentence narrative descriptions to VLM output alongside structured JSON
-- **Progress Tracking**: tqdm progress bars at video-level and frame-level
-- **Phase 3a Optimizations**: 480p resize for scene detection (~10-20% faster), JPEG quality 85
-- **Processing time**: Phase 3a ~1-2 min (frame extraction), Phase 3b ~10-20 min (VLM parallel)
-- Next: Test full pipeline, then Step 5 (LLM A-roll assembly)
+**Last Updated**: December 13, 2025 - Step 4b compression complete, Step 4c planned
+- **Step 4**: Visual-primary timeline merger implemented
+  * 31/36 videos merged successfully (5 missing visual tags from Step 3b)
+  * Timeline driven by keyframes with speech overlay (not audio-driven)
+  * Zero data loss: Full transcription + complete Qwen2-VL analysis preserved
+  * Output: 3.9-105 KB per video (~35 KB avg)
+- **Step 4b**: Fuzzy segmentation compression implemented
+  * 30/31 videos compressed successfully (1 file error to fix)
+  * Frame aggregation: Consecutive similar frames merged using heuristics
+  * Break points: Shot change, person visibility, speech boundary, mood shift, quality change
+  * Removed: Individual words (kept full sentences), per-frame resolution/edge_density, lighting
+  * Global metadata: Resolution + avg edge_density at top level
+  * Compression: 53 KB → 6-10 KB per video (80-85% reduction, avg 7 KB)
+  * Output: 1.6-21 KB range across 30 videos
+- **Step 4c (TODO)**: LLM video summarization planned
+  * Goal: Ultra-compact summary (~2-3 KB) for batch LLM processing
+  * Features: Video narrative, A-roll/B-roll classification, activity recognition
+  * Target: Enable 10-15 videos per Step 5 LLM call
+- Next: Fix Step 4b error (1 file), implement Step 4c, then Step 5 (batch editing decisions)
 
 **Branch**: step3vlm

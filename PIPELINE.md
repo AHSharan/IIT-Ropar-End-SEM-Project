@@ -4,7 +4,7 @@
 Multi-stage video processing pipeline that transforms raw video clips into DaVinci Resolve XML timelines.
 
 ```
-Input: Video Files (.mp4, .mov, .avi)
+Input: Video Files (.mp4, .mov, .avi) + Optional Script
     ↓
 [Step 1: Ingestion] → Extract audio + metadata
     ↓
@@ -12,25 +12,25 @@ Input: Video Files (.mp4, .mov, .avi)
     ↓
 [Step 3: Visual Analysis] → Qwen2-VL → Rich scene understanding
     ↓
-[Step 4: Audio-Visual Merge] → Visual-primary timeline + full metadata
+[Step 4: Audio-Visual Merge] → Visual-primary timeline + full metadata (~35KB)
     ↓
-[Step 4b: Timeline Compression] → Fuzzy segmentation (80% size reduction)
+[Step 4b: Timeline Compression] → Fuzzy segmentation (~7KB, 80% reduction)
     ↓
-[Step 4c: LLM Video Summary] → Short narrative + A-roll/B-roll classification
+[Step 4c: LLM Video Summary] → DeepSeek-R1 → A-roll/B-roll + narrative (~2-3KB)
     ↓
-[Step 5: LLM Editing Decisions] → Frame-level keep/cut decisions
+[Step 4d: Transcript Extraction] → Rule-based dialogue extraction
     ↓
-[Step 6: B-roll Matching] → Keyword search + visual similarity
+[Step 4e: Digest Creator] → Ultra-light metadata (~1-2KB, 95% reduction)
     ↓
-[Step 7: Music Integration] → Mood detection + audio ducking
+[Script Processor] → DeepSeek-R1 → Condensed narrative structure
     ↓
-[Step 8: Audio Cleanup] → Silence trimming + normalization
+[Step 5a: Video Sequencing] → DeepSeek-R1 → Edit Decision List (EDL)
     ↓
-[Step 9: Color Grading] → Brightness/contrast corrections
+[Step 5b: XML Generator] → Frame-accurate FCPXML timeline
     ↓
-[Step 10: XML Export] → DaVinci Resolve FCPXML timeline
+Output: project_timeline.fcpxml (ready for DaVinci Resolve)
     ↓
-Output: project_timeline.fcpxml (ready to import)
+[Steps 6-10: Future] → B-roll matching, music, audio cleanup, color grading
 ```
 
 ## Current Status
@@ -56,31 +56,47 @@ Output: project_timeline.fcpxml (ready to import)
   * Compression: 53 KB → 6-10 KB (80-85% reduction)
   * Output: 1.6-21 KB per video (~7 KB avg), compressed_metadata/*.compressed.json
 
-### 🔄 In Progress:
-- None
-
-### ⏳ Pending:
-- **Step 4c**: LLM Video Summary (TODO)
-  * Input: Step 4b compressed timeline (~7 KB per video)
+- **Step 4c**: LLM Video Summarization (**DeepSeek-R1 via NVIDIA API**)
+  * ✅ IMPLEMENTED - Uses openai library (NVIDIA API is OpenAI-compatible)
+  * Input: Step 4b compressed timeline (~7 KB per video) OR Step 4 merged files
   * Process: LLM generates concise video summary with:
     - Short narrative description of entire video (2-3 sentences)
     - Primary technical details (resolution, duration, language, speech coverage %)
     - A-roll/B-roll classification for each segment
     - In-depth recognition: Person continuity, location consistency, activity flow
     - Compressed timeline: Start/end times with dialogue + activity description
-  * Output: Ultra-compressed summary (~2-3 KB) for fast LLM context loading
-  * Goal: Enable Step 5 to process 10-15 videos in single LLM call (vs 1-2 with Step 4b)
-  * **API Rate Limiting Strategy (Round Robin)**:
-    - Free tier limitation: ~15 RPM per Google account
-    - Solution: Rotate between 3 Google accounts (Account A/B/C with Key 1/2/3)
-    - Effective throughput: 45 RPM total (3x speedup)
-    - Key Manager: Round-robin rotation with automatic failover on rate limit
-    - Architecture: Account A (Key 1) → Account B (Key 2) → Account C (Key 3) → repeat
-- **Step 5**: LLM Frame-Level Editing Decisions
-  * Input: Step 4c summaries (batch of videos)
-  * Process: LLM decides keep/cut for each segment across multiple videos
-  * Output: Editing decisions with importance scores and rationale
-- **Steps 6-10**: B-roll, music, audio, color, XML export
+  * Output: Ultra-compressed summary (~2-3 KB) → llm_summaries/*.json
+  * Models: deepseek-ai/deepseek-r1 (default), nvidia/llama-3.1-nemotron-70b-instruct
+  * API: NVIDIA API with embedded default key or custom key via --nvidia-api-key
+- **Step 4d**: Transcript Extraction (Rule-based, No LLM)
+  * ✅ IMPLEMENTED - Fast text extraction from final_metadata
+  * Extracts chronological dialogue text for Step 5a sequencing
+  * Output: transcripts/*_transcript.json
+- **Step 4e**: Digest Creator (Rule-based, No LLM)
+  * ✅ IMPLEMENTED - Lightweight metadata for efficient LLM classification
+  * Converts 107KB final_metadata → 1-2KB digest files
+  * Removes per-frame technical data, keeps only classification essentials
+  * Output: digest_metadata/*_digest.json
+- **Script Processor**: Script Condensing (LLM-based)
+  * ✅ IMPLEMENTED - Condenses and structures script files for video sequencing
+  * Uses DeepSeek-R1 via NVIDIA API
+  * Output: script/processed_script.json
+- **Step 5a**: Video Sequencing (Two versions available)
+  * ✅ IMPLEMENTED - Version 1: Uses Step 4c summaries
+  * ✅ IMPLEMENTED - Version 2: Two-phase approach using Step 4e digests
+  * Input: Video summaries/digests + condensed script
+  * Process: LLM generates Edit Decision List (EDL) with video ordering
+  * Output: edl/edit_decision_list.json
+  * Matches videos to script narrative, assigns A-roll/B-roll tracks
+- **Step 5b**: XML Generation (Rule-based, Frame-accurate)
+  * ✅ IMPLEMENTED - Converts EDL to DaVinci Resolve FCPXML timeline
+  * Output: project_timeline.fcpxml (ready to import)
+
+### 🔄 In Progress:
+- None
+
+### ⏳ Pending:
+- **Steps 6-10**: B-roll matching, music integration, audio cleanup, color grading, final polish
 
 ## Data Flow
 
@@ -259,24 +275,76 @@ Step 5 Input (Batch Processing):
 
 ---
 
-**Last Updated**: December 13, 2025 - Step 4b compression complete, Step 4c planned
-- **Step 4**: Visual-primary timeline merger implemented
-  * 31/36 videos merged successfully (5 missing visual tags from Step 3b)
-  * Timeline driven by keyframes with speech overlay (not audio-driven)
-  * Zero data loss: Full transcription + complete Qwen2-VL analysis preserved
-  * Output: 3.9-105 KB per video (~35 KB avg)
-- **Step 4b**: Fuzzy segmentation compression implemented
-  * 30/31 videos compressed successfully (1 file error to fix)
-  * Frame aggregation: Consecutive similar frames merged using heuristics
-  * Break points: Shot change, person visibility, speech boundary, mood shift, quality change
-  * Removed: Individual words (kept full sentences), per-frame resolution/edge_density, lighting
-  * Global metadata: Resolution + avg edge_density at top level
-  * Compression: 53 KB → 6-10 KB per video (80-85% reduction, avg 7 KB)
-  * Output: 1.6-21 KB range across 30 videos
-- **Step 4c (TODO)**: LLM video summarization planned
-  * Goal: Ultra-compact summary (~2-3 KB) for batch LLM processing
-  * Features: Video narrative, A-roll/B-roll classification, activity recognition
-  * Target: Enable 10-15 videos per Step 5 LLM call
-- Next: Fix Step 4b error (1 file), implement Step 4c, then Step 5 (batch editing decisions)
+**Last Updated**: January 6, 2026 - Steps 1-5b fully implemented
+
+## 🎯 Complete Implementation Summary
+
+### ✅ Implemented Pipeline (Steps 1-5b)
+
+| Step | Name | Status | Technology | Output |
+|------|------|--------|------------|--------|
+| 1 | Ingestion | ✅ Complete | FFmpeg | audio/*.wav, metadata/*.json |
+| 2 | Transcription | ✅ Complete | Whisper | transcriptions/*.json |
+| 3 | Visual Analysis | ✅ Complete | Qwen2-VL-2B | visual_tags/*.json |
+| 4 | Merger | ✅ Complete | Rule-based | final_metadata/*_merged.json (~35KB) |
+| 4b | Compression | ✅ Complete | Fuzzy logic | compressed_metadata/*_compressed.json (~7KB) |
+| 4c | LLM Summary | ✅ Complete | DeepSeek-R1 | llm_summaries/*_summary.json (~2-3KB) |
+| 4d | Transcripts | ✅ Complete | Rule-based | transcripts/*_transcript.json |
+| 4e | Digests | ✅ Complete | Rule-based | digest_metadata/*_digest.json (~1-2KB) |
+| Script | Script Processor | ✅ Complete | DeepSeek-R1 | script/processed_script.json |
+| 5a | Video Sequencer | ✅ Complete (2 versions) | DeepSeek-R1 | edl/edit_decision_list.json |
+| 5b | XML Export | ✅ Complete | Rule-based | project_timeline.fcpxml |
+
+### 📊 Token Optimization Strategy
+
+Progressive compression for efficient LLM processing:
+- **Step 4**: 35 KB (full metadata, zero data loss)
+- **Step 4b**: 7 KB (80% reduction, segmented timeline)
+- **Step 4c**: 2-3 KB (94% reduction, LLM summaries)
+- **Step 4e**: 1-2 KB (97% reduction, ultra-light digests)
+
+### 🚀 Usage Examples
+
+```bash
+# Full end-to-end pipeline (videos → FCPXML)
+python src/main.py --input ./videos --script ./script.txt
+
+# Individual steps
+python src/main.py --input ./videos --step 1      # Ingestion
+python src/main.py --input ./videos --step 2      # Transcription
+python src/main.py --input ./videos --step 3      # Visual analysis
+python src/main.py --input ./videos --step 4      # Merge
+python src/main.py --input ./videos --step 4b     # Compress
+python src/main.py --input ./videos --step 4c     # LLM summarize
+python src/main.py --input ./videos --step 4d     # Extract transcripts
+python src/main.py --input ./videos --step 4e     # Create digests
+python src/main.py --input ./videos --script ./script.txt --step script  # Process script
+python src/main.py --input ./videos --script ./script.txt --step 5a      # Sequence
+python src/main.py --input ./videos --step 5b     # Export XML
+
+# Advanced options
+python src/main.py --input ./videos --step 4c --llm-model deepseek-ai/deepseek-r1
+python src/main.py --input ./videos --step 4c --nvidia-api-key YOUR_KEY
+python src/main.py --input ./videos --step 3 --vision-model qwen2vl  # Local GPU
+python src/main.py --input ./videos --step 3 --vision-model nvidia   # NVIDIA API
+```
+
+### 🏗️ Architecture Principles
+
+1. **Modular Design**: Each step is independent, loads previous results from JSON
+2. **Token Optimization**: Multi-stage compression (35KB → 1-2KB) for LLM efficiency
+3. **Zero Data Loss**: Original metadata preserved in Step 4, compressed versions for LLM
+4. **Resumability**: Skip already-processed files, can run individual steps
+5. **Production Ready**: Error handling, progress bars, disk monitoring, logging
+
+### ⏳ Future Work (Steps 6-10)
+
+- **Step 6**: B-roll matching (keyword search + visual similarity)
+- **Step 7**: Music integration (mood detection + audio ducking)
+- **Step 8**: Audio cleanup (silence trimming + normalization)
+- **Step 9**: Color grading (brightness/contrast corrections)
+- **Step 10**: Final polish and optimization
+
+---
 
 **Branch**: step3vlm

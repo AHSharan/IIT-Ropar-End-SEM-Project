@@ -6,7 +6,7 @@ Transform raw footage into professional, NLE-ready projects with automated trans
 
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Status: Phase 1 Complete](https://img.shields.io/badge/status-phase%201%20complete-success.svg)](STATUS.md)
+[![Status: Steps 1-5b Complete](https://img.shields.io/badge/status-steps%201--5b%20complete-success.svg)](STATUS.md)
 
 ## 🚀 Quick Start
 
@@ -26,10 +26,16 @@ python src/main.py --input C:\Videos\MyProject --script C:\Videos\script.txt
 - 🎥 **Video Ingestion**: Automatic scanning and processing of video folders
 - 🎵 **Audio Extraction**: High-quality WAV extraction using FFmpeg
 - 🗣️ **AI Transcription**: Word-level timestamps with OpenAI Whisper
+- �️ **Visual Analysis**: Qwen2-VL semantic tagging (objects, people, activities, mood)
+- 🔗 **Audio-Visual Merge**: Zero data loss timeline with complete metadata
+- 🗜️ **Smart Compression**: 97% size reduction for efficient LLM processing
+- 🤖 **LLM Summarization**: DeepSeek-R1 video summaries with A-roll/B-roll classification
+- 📝 **Script Processing**: LLM-based script condensing and structuring
+- 🎬 **Video Sequencing**: Intelligent EDL generation matching videos to script
+- 📤 **XML Export**: DaVinci Resolve FCPXML timeline generation
 - 🔍 **Unique Tracking**: SHA256 file IDs for perfect relinking
-- 📊 **Rich Metadata**: Comprehensive JSON metadata for each clip
 - ⚡ **GPU Accelerated**: CUDA support for fast processing
-- 🌍 **Multi-language**: Auto-detection and manual language selection
+- 🌍 **Multi-language**: Auto-detection and manual language selection (en/hi/te)
 - 📈 **Progress Tracking**: Beautiful CLI with real-time progress bars
 
 ## Project Structure
@@ -47,7 +53,18 @@ AiEditor/
 │   │   └── logger.py           # Logging utilities
 │   └── pipeline/
 │       ├── __init__.py
-│       ├── step1_ingestion.py  # Video ingestion & audio extraction
+│       ├── step1_ingestion.py          # Video ingestion & audio extraction
+│       ├── step2_transcription.py      # Whisper transcription
+│       ├── step3_visual_tagging.py     # Qwen2-VL visual analysis
+│       ├── step4_merger.py             # Audio-visual timeline merge
+│       ├── step4b_compressor.py        # Timeline compression
+│       ├── step4c_llm_summarizer.py    # LLM video summaries
+│       ├── step4d_transcript_extractor.py  # Dialogue extraction
+│       ├── step4e_digest_creator.py    # Lightweight metadata
+│       ├── script_processor.py         # Script condensing
+│       ├── step5a_video_sequencer.py   # Video sequencing (v1)
+│       ├── step5a_video_sequencer_v2.py # Video sequencing (v2)
+│       └── step5b_xml_generator.py     # XML export
 │       └── step2_transcription.py  # Whisper transcription
 ├── requirements.txt
 ├── .gitignore
@@ -82,20 +99,75 @@ pip install -r requirements.txt
 
 ## Usage
 
-### Phase One - Steps 1 & 2
+### Complete Pipeline (Videos → FCPXML)
 
 ```bash
-# Run full pipeline (Step 1 + Step 2)
-python src/main.py --input /path/to/video/folder --script /path/to/script.txt
+# Full end-to-end pipeline with script
+python src/main.py --input /path/to/videos --script /path/to/script.txt
 
-# Run only Step 1 (Ingestion & Audio Extraction)
-python src/main.py --input /path/to/video/folder --script /path/to/script.txt --step 1
-
-# Run only Step 2 (Transcription)
-python src/main.py --input /path/to/video/folder --step 2
+# Full pipeline without script (auto-sequence videos)
+python src/main.py --input /path/to/videos
 ```
 
-## Features
+### Individual Steps
+
+```bash
+# Step 1: Ingestion & Audio Extraction
+python src/main.py --input /path/to/videos --step 1
+
+# Step 2: Transcription
+python src/main.py --input /path/to/videos --step 2
+
+# Step 3: Visual Analysis (Qwen2-VL)
+python src/main.py --input /path/to/videos --step 3
+python src/main.py --input /path/to/videos --step 3 --phase 3a  # Frames only
+python src/main.py --input /path/to/videos --step 3 --phase 3b  # VLM analysis only
+
+# Step 4: Audio-Visual Merge
+python src/main.py --input /path/to/videos --step 4
+
+# Step 4b: Timeline Compression
+python src/main.py --input /path/to/videos --step 4b
+
+# Step 4c: LLM Video Summarization
+python src/main.py --input /path/to/videos --step 4c
+
+# Step 4d: Transcript Extraction
+python src/main.py --input /path/to/videos --step 4d
+
+# Step 4e: Digest Creation
+python src/main.py --input /path/to/videos --step 4e
+
+# Script Processing
+python src/main.py --input /path/to/videos --script /path/to/script.txt --step script
+
+# Step 5a: Video Sequencing
+python src/main.py --input /path/to/videos --script /path/to/script.txt --step 5a
+
+# Step 5b: XML Export
+python src/main.py --input /path/to/videos --step 5b
+```
+
+### Advanced Options
+
+```bash
+# Use different Whisper model
+python src/main.py --input /path/to/videos --whisper-model medium
+
+# Use NVIDIA vision model (API-based)
+python src/main.py --input /path/to/videos --step 3 --vision-model nvidia --nvidia-api-key YOUR_KEY
+
+# Use different LLM model
+python src/main.py --input /path/to/videos --step 4c --llm-model nvidia/llama-3.1-nemotron-70b-instruct
+
+# Custom language pool for transcription
+python src/main.py --input /path/to/videos --language-pool en,hi,te
+
+# Verbose logging
+python src/main.py --input /path/to/videos --verbose
+```
+
+## Pipeline Overview
 
 ### Step 1: Ingestion and Data Processing
 - Scans video folder for .mp4 files

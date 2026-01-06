@@ -37,41 +37,35 @@ class NVIDIAAnalyzer:
         
         logger.info(f"Initialized NVIDIA analyzer with model: {model_name}")
         
-        # Analysis prompt template (matches Qwen2-VL prompt structure)
-        self.analysis_prompt = """Analyze this video frame and provide a detailed JSON response with the following structure:
+        # Analysis prompt template - Llama 3.2 works better with explicit JSON instructions
+        self.analysis_prompt = """You are a video frame analysis system. Analyze this frame and return ONLY a JSON object with no additional text or markdown.
+
+Return this exact structure:
 {
-  "description": "2 sentence detailed description of what's happening in this frame. Include context about the scene, people's actions, objects, and overall atmosphere. and what is happening.",
+  "description": "2-3 sentence description of what's happening",
   "people": {
     "count": 0,
     "visible": false,
     "faces_visible": 0,
-    "actions": ["action1", "action2"],
-    "expressions": ["expression1", "expression2"] 
+    "actions": [],
+    "expressions": []
   },
   "scene": {
     "location_type": "bedroom/office/street/etc",
     "indoor_outdoor": "indoor/outdoor",
     "lighting": "natural/artificial/dim",
     "time_of_day": "day/night/unknown",
-    "description": "detailed description of background, objects, environment"
+    "description": "background and environment details"
   },
   "camera": {
     "shot_type": "close-up/medium-shot/wide-shot",
     "angle": "eye-level/high-angle/low-angle",
     "movement": "static/panning/handheld"
   },
-  "mood": "emotional tone" 
+  "mood": "emotional tone"
 }
 
-STRICT RULES:
-1. description = 2-3 sentences with rich narrative detail (MOST IMPORTANT)
-2. people = single object (NOT array)
-3. actions/expressions = arrays of strings
-4. scene.description = detailed environment/objects/background description
-5. NO markdown code blocks
-6. NO explanations outside JSON
-7. Start with { end with }
-"""
+CRITICAL: Return ONLY the JSON object. Do not include markdown code blocks, explanations, or any text before or after the JSON."""
     
     def encode_image(self, image_path: Union[Path, str]) -> str:
         """
@@ -174,6 +168,10 @@ STRICT RULES:
                 "model": self.model,
                 "messages": [
                     {
+                        "role": "system",
+                        "content": "You are a JSON-only API. Return only valid JSON objects with no additional text, explanations, or markdown formatting."
+                    },
+                    {
                         "role": "user",
                         "content": [
                             {
@@ -190,8 +188,8 @@ STRICT RULES:
                     }
                 ],
                 "max_tokens": 512,
-                "temperature": 0.2,  # Lower for more consistent extraction
-                "top_p": 0.9,
+                "temperature": 0.1,  # Very low for strict JSON formatting
+                "top_p": 0.7,
                 "stream": False
             }
             
@@ -206,6 +204,13 @@ STRICT RULES:
                 output_text = result['choices'][0]['message']['content']
             else:
                 raise ValueError(f"Unexpected API response format: {result}")
+            
+            # Log raw response for debugging
+            if not output_text or not output_text.strip():
+                logger.error(f"Empty response from NVIDIA API. Full result: {result}")
+                return self._default_response(frame_path)
+            
+            logger.debug(f"NVIDIA API response (first 200 chars): {output_text[:200]}")
             
             # Parse JSON response
             analysis = self._parse_json_response(output_text)
@@ -236,6 +241,10 @@ STRICT RULES:
         Returns:
             Parsed JSON dict
         """
+        if not text or not text.strip():
+            logger.warning("Empty text provided to _parse_json_response")
+            return self._default_response()
+        
         # Strip markdown code blocks if present
         text = text.strip()
         if text.startswith("```json"):
@@ -248,6 +257,16 @@ STRICT RULES:
         
         text = text.strip()
         
+        # Try to find JSON object if there's extra text
+        if not text.startswith('{'):
+            # Look for first {
+            start = text.find('{')
+            if start != -1:
+                text = text[start:]
+            else:
+                logger.warning(f"No JSON object found in response. Text: {text[:200]}")
+                return self._default_response()
+        
         try:
             data = json.loads(text)
             
@@ -257,7 +276,7 @@ STRICT RULES:
             
         except json.JSONDecodeError as e:
             logger.warning(f"Failed to parse JSON response: {e}")
-            logger.debug(f"Raw output: {text[:200]}...")
+            logger.debug(f"Raw output: {text[:500]}...")
             return self._default_response()
     
     def _normalize_structure(self, data: Dict) -> Dict:

@@ -45,6 +45,60 @@
 - [x] Requirements.txt with all dependencies
 - [x] .gitignore configuration
 
+#### Step 3: Visual Analysis (Qwen2-VL-2B-Instruct)
+- [x] Keyframe extraction with HSV+Bhattacharyya scene detection
+- [x] VLM analysis with rich semantic descriptions
+- [x] Parallel processing (2-3 workers, 2-3x speedup)
+- [x] Context-aware prompts with video/frame metadata
+- [x] Structure normalization for consistent JSON output
+- [x] Phase 3a: Frame extraction only (lazy loading)
+- [x] Phase 3b: VLM analysis only (parallel workers)
+
+#### Step 4: Audio-Visual Merger
+- [x] Visual-primary timeline merger (31/36 videos)
+- [x] Zero data loss - full transcription + complete VLM metadata
+- [x] Output: final_metadata/*_merged.json (~35 KB avg)
+
+#### Step 4b: Timeline Compression
+- [x] Fuzzy segmentation (30/31 videos)
+- [x] Frame aggregation: 25 keyframes → 6-8 segments
+- [x] 80-85% compression (53 KB → 7 KB avg)
+- [x] Output: compressed_metadata/*_compressed.json
+
+#### Step 4c: LLM Video Summarization
+- [x] DeepSeek-R1 via NVIDIA API integration
+- [x] Ultra-compressed summaries (~2-3 KB per video)
+- [x] A-roll/B-roll classification
+- [x] Narrative descriptions and sequencing recommendations
+- [x] Output: llm_summaries/*_summary.json
+
+#### Step 4d: Transcript Extraction
+- [x] Rule-based dialogue extraction (no LLM)
+- [x] Chronological text extraction for sequencing
+- [x] Output: transcripts/*_transcript.json
+
+#### Step 4e: Digest Creation
+- [x] Lightweight metadata generation (1-2 KB per video)
+- [x] 95% compression from final_metadata
+- [x] Output: digest_metadata/*_digest.json
+
+#### Script Processor
+- [x] LLM-based script condensing and structuring
+- [x] DeepSeek-R1 integration via NVIDIA API
+- [x] Output: script/processed_script.json
+
+#### Step 5a: Video Sequencing
+- [x] Version 1: Single-phase EDL generation
+- [x] Version 2: Two-phase approach with batch processing
+- [x] Script-to-video matching with LLM
+- [x] A-roll/B-roll track assignment
+- [x] Output: edl/edit_decision_list.json
+
+#### Step 5b: XML Export
+- [x] DaVinci Resolve FCPXML generation
+- [x] Frame-accurate timeline creation
+- [x] Output: project_timeline.fcpxml
+
 ### 🎯 Current Capabilities
 
 The system can now:
@@ -58,6 +112,14 @@ The system can now:
 8. ✅ **Handle multi-language videos (code-switching)**
 9. ✅ Support multiple languages with customizable pool
 10. ✅ Run on GPU or CPU
+11. ✅ **Analyze videos with Qwen2-VL vision model**
+12. ✅ **Merge audio-visual timelines with zero data loss**
+13. ✅ **Compress timelines by 80-85% for LLM processing**
+14. ✅ **Generate LLM-powered video summaries with DeepSeek-R1**
+15. ✅ **Extract lightweight digests for efficient classification**
+16. ✅ **Process and condense script files with LLM**
+17. ✅ **Sequence videos to match script narrative**
+18. ✅ **Export DaVinci Resolve-ready FCPXML timelines**
 11. ✅ **Auto-load Step 1 results when running Step 2 standalone**
 7. ✅ Process scripts and flatten them
 8. ✅ Generate comprehensive metadata

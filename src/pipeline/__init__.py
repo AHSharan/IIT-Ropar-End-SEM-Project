@@ -10,6 +10,7 @@ from pipeline.step4c_llm_summarizer import Step4cLLMSummarizer
 from pipeline.step4d_transcript_extractor import Step4dTranscriptExtractor
 from pipeline.step4e_digest_creator import Step4eDigestCreator
 from pipeline.step5a_video_sequencer import Step5aVideoSequencer
+from pipeline.step5a_video_sequencer_v2 import Step5aVideoSequencerV2
 from pipeline.step5b_xml_generator import Step5bXMLGenerator
 
 __all__ = [
@@ -23,5 +24,6 @@ __all__ = [
     "Step4dTranscriptExtractor",
     "Step4eDigestCreator",
     "Step5aVideoSequencer",
+    "Step5aVideoSequencerV2",
     "Step5bXMLGenerator",
 ]

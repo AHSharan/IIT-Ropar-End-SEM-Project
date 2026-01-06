@@ -375,18 +375,18 @@ def main(
             logger.info(f"✓ Step 4e completed: {step4e_results['successful']}/{step4e_results['total']} digests created ({(1 - step4e_results['total_output_size'] / step4e_results['total_input_size']) * 100:.1f}% compression)")
         
         if step == '5a':
-            # Step 5a: Video Sequencing (LLM-based EDL generation)
-            logger.info("Running Step 5a: Video Sequencing")
+            # Step 5a: Video Sequencing (Two-Phase LLM)
+            logger.info("Running Step 5a: Video Sequencing V2 (Two-Phase)")
             
-            from pipeline import Step5aVideoSequencer
+            from pipeline import Step5aVideoSequencerV2
             
             # Check for input files
-            llm_summaries_folder = pipeline_config.output_folder / "llm_summaries"
-            if not llm_summaries_folder.exists() or not list(llm_summaries_folder.glob("*_summary.json")):
-                logger.error("No video summaries found. Run Step 4c first.")
+            digest_folder = pipeline_config.output_folder / "digest_metadata"
+            if not digest_folder.exists() or not list(digest_folder.glob("*_digest.json")):
+                logger.error("No digest metadata found. Run Step 4e first.")
                 sys.exit(1)
             
-            step5a = Step5aVideoSequencer(
+            step5a = Step5aVideoSequencerV2(
                 config=pipeline_config,
                 api_key=nvidia_api_key,
                 model=llm_model if llm_model else 'deepseek-ai/deepseek-r1'

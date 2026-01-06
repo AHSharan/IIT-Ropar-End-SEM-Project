@@ -405,15 +405,24 @@ class Step3VisualTagging:
                 }
                 frame_contexts.append(frame_ctx)
             
-            # TEMP: Use 1 worker - ThreadPoolExecutor + GPU has GIL issues causing 75s/frame slowdown
-            max_workers = 1
-            vlm_results = self.analyzer.analyze_batch(
-                frame_paths, 
-                max_workers=max_workers,
-                video_context=video_context,
-                frame_contexts=frame_contexts
-            )
-            logger.info(f"✓ Qwen2-VL analysis complete: {len(vlm_results)} results")
+            # Call analyzer (different signatures for Qwen2VL vs NVIDIA)
+            if self._model_type == 'nvidia':
+                # NVIDIA API: sequential processing, no max_workers
+                vlm_results = self.analyzer.analyze_batch(
+                    frame_paths,
+                    video_context=video_context
+                )
+                logger.info(f"✓ NVIDIA API analysis complete: {len(vlm_results)} results")
+            else:
+                # Qwen2VL: Use 1 worker (ThreadPoolExecutor + GPU has GIL issues)
+                max_workers = 1
+                vlm_results = self.analyzer.analyze_batch(
+                    frame_paths, 
+                    max_workers=max_workers,
+                    video_context=video_context,
+                    frame_contexts=frame_contexts
+                )
+                logger.info(f"✓ Qwen2-VL analysis complete: {len(vlm_results)} results")
             
             # Step 3: Save visual tags
             return self._save_visual_tags(video_id, video_path, keyframes, vlm_results, step1_results, output_path)
@@ -474,7 +483,8 @@ class Step3VisualTagging:
         
         # Get metadata from Step 1
         video_metadata = step1_results.get('results', {}).get(video_id, {})
-        duration = float(video_metadata.get('metadata', {}).get('duration', 0))
+        metadata = video_metadata.get('metadata', {})
+        duration = float(metadata.get('duration', 0))
         
         # Create visual tags JSON
         visual_tags = {
@@ -482,6 +492,13 @@ class Step3VisualTagging:
             'video_path': str(video_path),
             'total_keyframes': int(len(keyframes)),
             'analysis_model': 'Qwen2-VL-2B-Instruct + OpenCV',
+            # Include video metadata for downstream steps
+            'duration': duration,
+            'width': metadata.get('width', 0),
+            'height': metadata.get('height', 0),
+            'fps': metadata.get('fps', 0),
+            'codec': metadata.get('codec', 'unknown'),
+            'bitrate': metadata.get('bitrate', 0),
             'timeline': timeline
         }
         

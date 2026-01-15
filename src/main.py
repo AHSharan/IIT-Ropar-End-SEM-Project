@@ -9,10 +9,11 @@ from rich.panel import Panel
 from config import Config, PipelineConfig, WhisperConfig, LLMConfig
 from utils import setup_logger, validate_disk_space, get_disk_usage_summary
 from pipeline import Step1Ingestion, Step2Transcription
-from pipeline.step3_visual_tagging import Step3VisualTagging
 from pipeline.step4_merger import Step4Merger
 from pipeline.step4b_compressor import Step4bCompressor
 from pipeline.step4c_llm_summarizer import Step4cLLMSummarizer
+from pipeline.step4f_metadata_validator import Step4fMetadataValidator
+from pipeline.step6_semantic_search import SemanticVideoSearch, run_search
 
 console = Console()
 
@@ -44,8 +45,8 @@ console = Console()
 )
 @click.option(
     '--step',
-    type=click.Choice(['1', '2', '3', '4', '4b', '4c', '4d', '4e', '5a', '5b', 'script'], case_sensitive=False),
-    help='Run specific step only (1, 2, 3, 4, 4b, 4c, 4d, 4e, 5a, 5b, script). If not specified, runs all steps.'
+    type=click.Choice(['1', '2', '3', '4', '4b', '4c', '4d', '4e', '4f', '5a', '5b', '5c', 'script'], case_sensitive=False),
+    help='Run specific step only (1, 2, 3, 4, 4b, 4c, 4d, 4e, 4f, 5a, 5b, 5c, script). If not specified, runs all steps.'
 )
 @click.option(
     '--phase',
@@ -91,6 +92,29 @@ console = Console()
     help='LLM model for Step 4c and script processing. Default: deepseek-ai/deepseek-r1'
 )
 @click.option(
+    '--silence-removal/--no-silence-removal',
+    default=False,
+    help='Enable optional silence removal post-processing (Step 5c). Non-aggressive, only removes gaps >1.5s.'
+)
+@click.option(
+    '--false-start-removal/--no-false-start-removal',
+    default=False,
+    help='Enable false start detection and removal (Step 5e). Only processes A-roll footage, updates FCPXML timeline.'
+)
+@click.option(
+    '--search', '-q',
+    'search_query',
+    type=str,
+    default=None,
+    help='Search videos using natural language query (semantic search with vector embeddings)'
+)
+@click.option(
+    '--search-type',
+    type=click.Choice(['all', 'transcript', 'visual', 'summary', 'digest'], case_sensitive=False),
+    default='all',
+    help='Filter search by metadata type. Default: all'
+)
+@click.option(
     '--overwrite',
     is_flag=True,
     help='Overwrite existing output files'
@@ -114,6 +138,10 @@ def main(
     vision_model: str,
     nvidia_api_key: str,
     llm_model: str,
+    silence_removal: bool,
+    false_start_removal: bool,
+    search_query: str,
+    search_type: str,
     overwrite: bool,
     verbose: bool,
 ):
@@ -186,6 +214,16 @@ def main(
         )
         
         Config.set(pipeline_config)
+        
+        # Handle semantic search query
+        if search_query:
+            logger.info(f"Running Semantic Video Search: '{search_query}'")
+            # Use output_folder (.AiEditor) not metadata_folder (subfolder)
+            search_folder = pipeline_config.output_folder
+            match_type = None if search_type == 'all' else search_type
+            results = run_search(search_folder, search_query, top_k=10, match_type=match_type)
+            logger.info(f"Search completed: {len(results)} results found")
+            sys.exit(0)
         
         # Validate disk space (production safety check)
         validate_disk_space(pipeline_config.input_folder)
@@ -374,6 +412,22 @@ def main(
             
             logger.info(f"✓ Step 4e completed: {step4e_results['successful']}/{step4e_results['total']} digests created ({(1 - step4e_results['total_output_size'] / step4e_results['total_input_size']) * 100:.1f}% compression)")
         
+        if step == '4f':
+            # Step 4f: Metadata Validation & Repair
+            logger.info("Running Step 4f: Metadata Validation & Repair")
+            
+            step4f = Step4fMetadataValidator(
+                output_base=pipeline_config.output_folder,
+                logger=logger
+            )
+            
+            step4f_results = step4f.run()
+            
+            if step4f_results['fixes_applied'] > 0:
+                logger.info(f"✓ Step 4f completed: Fixed {step4f_results['fixes_applied']} metadata issues")
+            else:
+                logger.info("✓ Step 4f completed: All metadata is valid")
+        
         if step == '5a':
             # Step 5a: Video Sequencing (Two-Phase LLM)
             logger.info("Running Step 5a: Video Sequencing V2 (Two-Phase)")
@@ -421,6 +475,79 @@ def main(
                 logger.error("✗ Step 5b failed")
                 sys.exit(1)
         
+        if step == '5c':
+            # Step 5c: Video Trimming (analyzes speech boundaries, trims to relevant content)
+            logger.info("Running Step 5c: Video Trimming")
+            
+            from pipeline.step5c_video_trimmer import Step5cVideoTrimmer
+            
+            # Check for input files
+            xml_folder = pipeline_config.output_folder / "xml"
+            xml_file = xml_folder / "project.fcpxml"
+            if not xml_file.exists():
+                logger.error("No XML found. Run Step 5b first.")
+                sys.exit(1)
+            
+            step5c = Step5cVideoTrimmer(config=pipeline_config)
+            step5c_results = step5c.process()
+            
+            if step5c_results.get('success'):
+                trimmed_count = step5c_results.get('trimmed_count', 0)
+                logger.info(f"✓ Step 5c completed: Trimmed {trimmed_count} clips")
+            else:
+                logger.error("✗ Step 5c failed")
+                sys.exit(1)
+        
+        # Step 5c (old): Optional Silence Removal (only if enabled via --silence-removal)
+        if silence_removal and step in [None, '5b']:
+            logger.info("Running Step 5c: Silence Removal (optional)")
+            
+            try:
+                from pipeline.step5c_silence_removal import run_step5c_silence_removal
+                
+                step5c_results = run_step5c_silence_removal(
+                    config=pipeline_config,
+                    enabled=True,
+                    min_silence_duration=1.5,  # Non-aggressive: only gaps > 1.5s
+                    padding=0.3  # Keep 0.3s padding at cuts
+                )
+                
+                if step5c_results.get('success'):
+                    if step5c_results.get('skipped'):
+                        logger.info("ℹ Step 5c skipped (disabled)")
+                    else:
+                        logger.info(f"✓ Step 5c completed: Removed {step5c_results.get('silences_removed', 0)} silences, "
+                                   f"saved {step5c_results.get('time_saved', 0):.1f}s")
+                else:
+                    logger.warning(f"⚠ Step 5c warning: {step5c_results.get('error', 'Unknown')}")
+            except Exception as e:
+                logger.warning(f"⚠ Step 5c skipped: {e}")
+        
+        # Step 5e: Optional False Start Removal (only if enabled via --false-start-removal)
+        if false_start_removal and step in [None, '5b']:
+            logger.info("Running Step 5e: False Start Removal (A-Roll only)")
+            
+            try:
+                from pipeline.step5e_false_start_removal import Step5eFalseStartRemoval
+                
+                step5e_processor = Step5eFalseStartRemoval(config=pipeline_config)
+                step5e_results = step5e_processor.process()
+                
+                if step5e_results.get('status') == 'success':
+                    false_starts_count = len(step5e_results.get('false_starts_detected', []))
+                    time_removed = step5e_results.get('total_duration_removed', 0)
+                    videos_processed = step5e_results.get('videos_processed', 0)
+                    
+                    if false_starts_count > 0:
+                        logger.info(f"✓ Step 5e completed: Removed {false_starts_count} false starts from {videos_processed} A-roll videos, "
+                                   f"saved {time_removed:.1f}s")
+                    else:
+                        logger.info("ℹ Step 5e: No false starts detected")
+                else:
+                    logger.warning(f"⚠ Step 5e warning: {step5e_results.get('error', 'Unknown')}")
+            except Exception as e:
+                logger.warning(f"⚠ Step 5e skipped: {e}")
+        
         # Display completion message
         _display_completion(step, step1_results, step2_results, step3_results)
         
@@ -435,10 +562,14 @@ def main(
 def _display_banner():
     """Display application banner."""
     banner = """
-[bold cyan]╔═══════════════════════════════════════════════════════════╗
-║     SEMANTIC MONTAGE ENGINE                               ║
-║     AI-Driven Video Automation Pipeline                   ║
-╚═══════════════════════════════════════════════════════════╝[/bold cyan]
+[bold cyan]═══════════════════════════════════════════════════════════════
+║                                                             ║
+║        🎬  SEMANTIC MONTAGE ENGINE  🎬                      ║
+║                                                             ║
+║        AI-Powered Video Editing Pipeline                   ║
+║        Multi-Modal Intelligence System                      ║
+║                                                             ║
+═══════════════════════════════════════════════════════════════[/bold cyan]
     """
     console.print(banner)
 
@@ -468,42 +599,24 @@ def _display_config(config: PipelineConfig):
 
 def _display_completion(step: int, step1_results: dict, step2_results: dict, step3_results: dict = None):
     """Display completion message."""
-    console.print("\n" + "=" * 60)
-    console.print("[bold green]✓ PIPELINE COMPLETED SUCCESSFULLY[/bold green]")
-    console.print("=" * 60)
+    console.print("\n" + "═" * 60)
+    console.print("[bold green]✓ PROCESSING COMPLETE[/bold green]")
+    console.print("═" * 60)
     
-    if step is None or step == 1:
+    if step is None or step == '1':
         if step1_results:
-            console.print(f"\n[cyan]Step 1:[/cyan] Processed {len(step1_results)} videos")
-            console.print("  - Extracted audio to .wav files")
-            console.print("  - Generated unique file_id for each video")
+            console.print(f"[green]✓[/green] Step 1: {len(step1_results)} videos ingested")
     
-    if step is None or step == 2:
+    if step is None or step == '2':
         if step2_results:
-            console.print(f"\n[cyan]Step 2:[/cyan] Transcribed {len(step2_results)} audio files")
-            console.print("  - Generated word-level timestamps")
-            console.print("  - Created JSON metadata files")
+            console.print(f"[green]✓[/green] Step 2: {len(step2_results)} transcriptions created")
     
-    if step is None or step == 3:
+    if step is None or step == '3':
         if step3_results:
             success_count = step3_results.get('successful', 0)
             total_count = step3_results.get('total_videos', 0)
-            console.print(f"\n[cyan]Step 3:[/cyan] Analyzed {success_count}/{total_count} videos")
-            console.print("  - Extracted keyframes with scene detection")
-            console.print("  - Generated CLIP visual tags")
-            console.print("  - Created timeline-based metadata")
+            console.print(f"[green]✓[/green] Step 3: {success_count}/{total_count} videos analyzed")
     
-    console.print("\n[bold]Next Steps:[/bold]")
-    if step == 1:
-        console.print("  - Run Step 2: python run.py --input <path> --step 2")
-    elif step == 2:
-        console.print("  - Run Step 3: python run.py --input <path> --step 3")
-    elif step == 3:
-        console.print("  - Step 4: Merge audio + visual metadata (Coming soon)")
-        console.print("  - Step 6: LLM classification (Coming soon)")
-    else:
-        console.print("  - Step 4: Metadata finalization (Coming soon)")
-        console.print("  - Step 6: LLM A-roll/B-roll classification (Coming soon)")
     console.print()
 
 
@@ -511,17 +624,9 @@ def _display_disk_usage(config: PipelineConfig):
     """Display disk usage summary."""
     usage = get_disk_usage_summary(config.output_folder)
     
-    if usage:
-        console.print("\n[bold cyan] Disk Usage:[/bold cyan]")
-        if 'audio' in usage:
-            console.print(f"  Audio files: {usage['audio']}")
-        if 'transcriptions' in usage:
-            console.print(f"  Transcriptions: {usage['transcriptions']}")
-        if 'metadata' in usage:
-            console.print(f"  Metadata: {usage['metadata']}")
-        if 'total' in usage:
-            console.print(f"  [bold]Total: {usage['total']}[/bold]")
-        console.print(f"\n Location: {config.output_folder}")
+    if usage and 'total' in usage:
+        console.print(f"[dim]Output: {config.output_folder}[/dim]")
+        console.print(f"[dim]Size: {usage['total']}[/dim]")
         console.print()
 
 

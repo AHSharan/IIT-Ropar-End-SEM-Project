@@ -70,7 +70,7 @@ class Step3VisualTagging:
                     raise ValueError(
                         "NVIDIA API key is required. Set it via --nvidia-api-key or in config"
                     )
-                logger.info(f"Initializing NVIDIA API analyzer: {vision_cfg.nvidia_model_name}")
+                logger.info(f"[Vision Model] NVIDIA API: {vision_cfg.nvidia_model_name}")
                 self.analyzer = NVIDIAAnalyzer(
                     api_key=vision_cfg.nvidia_api_key,
                     model_name=vision_cfg.nvidia_model_name
@@ -79,7 +79,7 @@ class Step3VisualTagging:
                 
             elif self._model_type == 'qwen2vl':
                 # Load local Qwen2-VL model
-                logger.info(f"Loading Qwen2-VL model: {vision_cfg.qwen_model_name} on {self._device}")
+                logger.info(f"[Vision Model] Local Qwen2-VL: {vision_cfg.qwen_model_name} ({self._device})")
                 self.analyzer = Qwen2VLAnalyzer(
                     model_name=vision_cfg.qwen_model_name,
                     device=self._device,
@@ -501,15 +501,6 @@ class Step3VisualTagging:
             'bitrate': metadata.get('bitrate', 0),
             'timeline': timeline
         }
-        
-        # Save visual tags
-        logger.info(f"Saving visual tags to {output_path}")
-        indent = None if self.config.keyframe_config.compact_json else 2
-        
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(visual_tags, f, indent=indent, ensure_ascii=False)
-        
-        logger.info(f"✓ Successfully saved visual tags for {video_id}")
         
         # Save visual tags
         logger.info(f"Saving visual tags to {output_path}")

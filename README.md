@@ -1,296 +1,356 @@
-# 🎬 Semantic Montage Engine
+# Semantic Montage Engine
 
-> **Multi-Modal AI Video Editing Pipeline with Adaptive LLM Orchestration**
+**Multi-Modal AI Pipeline for Automated Video Editing**
 
-Automated video-to-timeline system leveraging state-of-the-art vision-language models (VLMs), speech recognition, and large language models (LLMs) for semantic understanding and intelligent sequencing. Supports multi-provider LLM backends (NVIDIA AI, OpenAI, local models) with unified API interface.
+A production-grade system that transforms raw video footage into import-ready NLE timelines using vision-language models (VLMs), automatic speech recognition (ASR), and large language model (LLM) reasoning. The pipeline performs semantic analysis of visual content, transcribes multilingual speech with word-level alignment, and uses chain-of-thought reasoning to generate contextually-aware edit sequences.
 
 [![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![Status: Production Ready](https://img.shields.io/badge/status-production%20ready-success.svg)](STATUS.md)
+[![CUDA 11.8+](https://img.shields.io/badge/CUDA-11.8+-green.svg)](https://developer.nvidia.com/cuda-toolkit)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ---
 
-## 🚀 Quick Start
+## Key Features
+
+| Feature | Description |
+|---------|-------------|
+| **Automated Timeline Generation** | Raw videos → FCPXML ready for DaVinci Resolve |
+| **Vector Video Database** | Semantic search across all processed footage |
+| **Multi-Language ASR** | Whisper-powered transcription (EN/HI/TE) |
+| **Visual Understanding** | Qwen2-VL scene analysis with object/activity detection |
+| **LLM Reasoning** | DeepSeek-R1 for context-aware sequencing |
+| **33:1 Compression** | Hierarchical metadata compression for LLM context limits |
+
+---
+
+## Abstract
+
+Traditional video editing requires significant manual effort to review footage, identify usable segments, and arrange clips into coherent sequences. This project presents an end-to-end automated pipeline that:
+
+1. **Extracts multi-modal features** from raw video using Whisper ASR and Qwen2-VL vision encoder
+2. **Compresses metadata** through hierarchical summarization (97% token reduction) for LLM context limits
+3. **Generates edit decisions** via DeepSeek-R1 reasoning model with script-awareness
+4. **Exports frame-accurate timelines** in FCPXML 1.9 format for DaVinci Resolve
+5. **Enables semantic search** via vector embeddings over all processed content
+
+The system achieves **33:1 compression ratio** on metadata while preserving semantic fidelity, enabling processing of 15-20 video projects within a single LLM context window (128K tokens).
+
+---
+
+## Vector Video Database (Semantic Search)
+
+Search your entire video library using natural language queries:
 
 ```bash
-# 1. Setup (one-time)
-.\setup.ps1          # Windows
-./setup.sh           # Linux/macOS
+# Find clips with outdoor scenes
+python src/main.py --input ./videos --search "outdoor balcony"
 
-# 2. Activate environment
-.\activate.ps1       # Windows  
-source .venv/bin/activate  # Linux/macOS
+# Find clips with specific content
+python src/main.py --input ./videos --search "person explaining something"
 
-# 3. Process videos
-python src/main.py --input ./videos --script ./script.txt
-
-# 4. Import to DaVinci Resolve
-# File → Import → Timeline → Select: .AiEditor/project_timeline.fcpxml
+# Filter by content type
+python src/main.py --input ./videos --search "talking" --search-type transcript
+python src/main.py --input ./videos --search "walking" --search-type visual
 ```
 
-📖 **Full Installation Guide**: [INSTALLATION.md](INSTALLATION.md)
+**How it works:**
+1. All processed metadata (transcripts, visual tags, summaries) is indexed using `all-MiniLM-L6-v2` embeddings
+2. Queries are matched using cosine similarity in 384-dimensional vector space
+3. Returns ranked results with similarity scores (0.0–1.0)
+
+**Demo results** (query: "person explaining"):
+| Rank | Video | Score | Matched Content |
+|------|-------|-------|----------------|
+| 1 | 20260107_181214 | 0.407 | "man gesturing with hands as if speaking" |
+| 2 | 20260107_181231 | 0.396 | "man gesturing with hands as if speaking" |
+| 9 | 20260107_180354 | 0.341 | transcript: "AI understands that the..." |
+
+**Search modes:**
+- **Semantic** (default): Understands meaning—"person explaining" matches "man gesturing"
+- **Keyword** (fallback): Fast text matching when embeddings unavailable
 
 ---
 
-## ✨ What It Does
+## Use Cases
 
-**Input**: Raw video files (.mp4, .mov, .avi) + Optional script  
-**Output**: Professional FCPXML timeline ready for DaVinci Resolve
+| Domain | Application | Input | Output |
+|--------|-------------|-------|--------|
+| **Content Creation** | YouTube/vlog automation | Talking-head + B-roll footage | Sequenced timeline with A/B-roll separation |
+| **Education** | Lecture video assembly | Multi-take recordings + script | Script-aligned timeline with jump cuts removed |
+| **Documentary** | Footage organization | Hours of unstructured clips | Thematically grouped sequences |
+| **Corporate** | Training video production | Interview clips + bullet points | Narrative-ordered compilation |
+| **Multilingual** | Code-switching content | Hindi-English mixed speech | Accurately transcribed, properly sequenced |
 
-### Key Features
-- 🗣️ **Multi-Language ASR** (Whisper: English, Hindi, Telugu with word-level timestamps)
-- 👁️ **Vision-Language Analysis** (Qwen2-VL-2B: Semantic scene understanding, object detection, activity recognition)
-- 🤖 **Multi-Provider LLM Support** (NVIDIA AI Endpoints, OpenAI API, local inference)
-- 🧠 **Advanced Video Sequencing** (DeepSeek-R1 reasoning model for context-aware ordering)
-- 🎬 **Dual-Stage Roll Classification** (Per-video + contextual A-roll/B-roll assignment)
-- ⚡ **GPU-Optimized Pipeline** (CUDA 11.8+, mixed-precision inference)
-- 🔄 **Progressive Token Compression** (97% metadata reduction: 35KB → 1-2KB)
-- 📤 **Frame-Accurate Timeline Export** (FCPXML with timecode precision)
+### Specific Scenarios
 
----
-
-## 🏗️ Pipeline Architecture
-
-```
-Raw Videos + Script
-      ↓
-[Step 1] Audio Demuxing → FFmpeg (multi-format support)
-      ↓
-[Step 2] ASR Pipeline → OpenAI Whisper (word-level alignment)
-      ↓
-[Step 3] VLM Analysis → Qwen2-VL-2B (semantic embeddings)
-      ↓
-[Step 4] Temporal Fusion → Audio-visual timeline merge (source of truth)
-      ↓
-[Step 4b] Lossless Compression → Timeline reduction
-      ↓
-[Step 4c] LLM Summarization → DeepSeek-R1 (per-video narrative analysis)
-      ↓
-[Step 4d] Transcript Extraction → Dialogue-only filtering
-      ↓
-[Step 4e] Digest Generation → Ultra-compressed metadata (LLM-optimized)
-      ↓
-[Step 5a] LLM Sequencing → Context-aware video ordering via reasoning model
-      ↓
-[Step 5b] Timeline Synthesis → FCPXML generation (frame-accurate)
-      ↓
-project_timeline.fcpxml (DaVinci Resolve-compatible)
-```
-
-📖 **Detailed Architecture**: [PIPELINE.md](PIPELINE.md) | [ARCHITECTURE.md](ARCHITECTURE.md)
+- **Vlogger Workflow**: 20 short clips (2-30s each) → Single coherent video with automatic B-roll placement
+- **Lecture Capture**: Multiple takes of same content → Best take selection, false-start removal
+- **Interview Editing**: Long-form conversation → Topic-grouped segments with visual cutaways
+- **Product Demo**: Screen recordings + voiceover → Synchronized tutorial sequence
 
 ---
 
-## 📊 AI Models & API Support
+## Technical Architecture
 
-| Component | Model | Provider | Deployment | Parameters |
-|-----------|-------|----------|------------|------------|
-| **ASR** | Whisper (base/medium) | OpenAI | Local CPU/GPU | 74M-769M params |
-| **VLM** | Qwen2-VL-2B-Instruct | Alibaba Cloud | Local GPU (6GB VRAM) | 2B params, vision encoder |
-| **LLM (Primary)** | DeepSeek-R1 | DeepSeek | NVIDIA AI Endpoints | 671B params, reasoning model |
-| **LLM (Alt)** | GPT-4o / GPT-4o-mini | OpenAI | API (configurable) | Optional drop-in replacement |
-| **LLM (Alt)** | Llama 3.x / Mistral | Meta/Mistral | Local Ollama/vLLM | Optional local inference |
+### Pipeline Overview
 
-### Multi-LLM Architecture
-```python
-# Unified OpenAI-compatible client supports:
-- NVIDIA AI Endpoints (default: DeepSeek-R1, Llama models)
-- OpenAI API (GPT-4o, GPT-4o-mini, GPT-3.5-turbo)
-- Local inference servers (Ollama, vLLM, text-generation-webui)
-- Custom endpoints (any OpenAI-compatible API)
-
-# Switch providers via configuration:
---llm-model deepseek-ai/DeepSeek-R1       # NVIDIA
---llm-model gpt-4o                         # OpenAI
---llm-model llama3.2:8b                    # Local Ollama
 ```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           INGESTION LAYER                                   │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  [Step 1] Video Ingestion                                                   │
+│  ├── FFmpeg demuxing (H.264/H.265/VP9 → PCM audio)                         │
+│  ├── Metadata extraction (duration, resolution, framerate)                  │
+│  └── File hashing (SHA-256 for deduplication)                              │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                           FEATURE EXTRACTION                                │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  [Step 2] Speech Recognition                                                │
+│  ├── OpenAI Whisper (base: 74M params, medium: 769M params)                │
+│  ├── Word-level forced alignment via stable-ts                             │
+│  └── Language detection (en/hi/te with confidence scores)                  │
+│                                                                             │
+│  [Step 3] Visual Analysis                                                   │
+│  ├── Keyframe extraction (scene-change detection, 1-3s intervals)          │
+│  ├── Qwen2-VL-2B-Instruct (2B params, BFloat16 inference)                  │
+│  └── Semantic tagging (activities, objects, composition, emotions)         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                           COMPRESSION LAYER                                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  [Step 4]  Temporal Fusion     → Audio-visual timeline merge               │
+│  [Step 4b] Lossless Compress   → Duplicate removal, field pruning          │
+│  [Step 4c] LLM Summarization   → Narrative extraction via DeepSeek-R1      │
+│  [Step 4d] Transcript Extract  → Dialogue-only filtering                   │
+│  [Step 4e] Digest Creation     → Ultra-compressed (keywords + durations)   │
+│                                                                             │
+│  Compression: 785 KB → 23 KB (97% reduction, 33:1 ratio)                   │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                           SEQUENCING LAYER                                  │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  [Step 5a] LLM Reasoning                                                    │
+│  ├── DeepSeek-R1 (671B MoE, chain-of-thought reasoning)                    │
+│  ├── Script alignment (if provided)                                        │
+│  ├── Dual-stage roll classification (A-roll/B-roll/mixed)                  │
+│  └── Edit Decision List (EDL) generation                                   │
+│                                                                             │
+│  [Step 5b] Timeline Export                                                  │
+│  ├── FCPXML 1.9 generation (rational time format: frames/framerate)        │
+│  ├── Frame-accurate timecodes (1001/30000s precision for 29.97fps)         │
+│  └── DaVinci Resolve 18+ compatible                                        │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                           SEARCH LAYER                                      │
+├─────────────────────────────────────────────────────────────────────────────┤
+│  [Step 6] Vector Video Database                                             │
+│  ├── Index all processed metadata (transcripts, visual, summaries)         │
+│  ├── Sentence-transformers embeddings (all-MiniLM-L6-v2)                   │
+│  └── Natural language semantic search                                      │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Model Stack
+
+| Component | Model | Parameters | Precision | VRAM | Inference |
+|-----------|-------|------------|-----------|------|-----------|
+| ASR | Whisper base | 74M | FP32 | 1 GB | Local CPU/GPU |
+| ASR | Whisper medium | 769M | FP16 | 3 GB | Local GPU |
+| VLM | Qwen2-VL-2B-Instruct | 2B | BF16 | 6 GB | Local GPU |
+| LLM | DeepSeek-R1 | 671B (MoE) | — | Cloud | NVIDIA API |
+| LLM (alt) | GPT-4o | ~200B (est.) | — | Cloud | OpenAI API |
+| Embeddings | all-MiniLM-L6-v2 | 22M | FP32 | 0.1 GB | Local CPU |
+
+### Key Innovations
+
+**1. Hierarchical Token Compression**
+- Problem: Raw metadata (35KB/video) exceeds LLM context limits
+- Solution: Progressive compression through summarization stages
+- Result: 15-20 videos fit in single 128K context window
+
+**2. Visual-Primary Timeline**
+- Traditional NLEs use audio waveforms as primary timeline
+- Our approach: Keyframe semantic embeddings as primary, speech as overlay
+- Enables vision-first sequencing decisions
+
+**3. Dual-Stage Roll Classification**
+- Stage 1: Per-video analysis → Initial A/B-roll classification
+- Stage 2: Cross-video context → Script-aware refinement
+- Result: Dynamic track assignment based on narrative context
+
+**4. Zero-Loss Source Preservation**
+- Full metadata preserved at Step 4 (source of truth)
+- All compressions (4b-4e) are derived transformations
+- Original timeline always available for reconstruction
 
 ---
 
-## 💻 Usage Examples
+## Quick Start
 
-### Basic Usage
 ```bash
-# Full pipeline with script
+# 1. Setup environment (one-time)
+.\setup.ps1                    # Windows (PowerShell)
+
+# 2. Activate virtual environment
+.\activate.ps1                 # Windows
+
+# 3. Run pipeline
 python src/main.py --input ./videos --script ./script.txt
 
-# Without script (auto-sequence)
+# 4. Import output to DaVinci Resolve
+# File → Import → Timeline → .AiEditor/project_timeline.fcpxml
+```
+
+### System Requirements
+
+| Component | Minimum | Recommended |
+|-----------|---------|-------------|
+| GPU | NVIDIA GTX 1060 (6GB) | RTX 3060+ (8GB+) |
+| RAM | 8 GB | 16 GB |
+| CUDA | 11.8 | 12.x |
+| Python | 3.8 | 3.10+ |
+| Disk | 20 GB | 50 GB (for model cache) |
+
+**CPU-only mode**: Supported with `--device cpu` (3-5x slower)
+
+---
+
+## Installation
+
+```bash
+# Clone repository
+git clone <repo-url> && cd AiEditor
+
+# Run setup script (creates venv, installs dependencies)
+.\setup.ps1
+
+# Configure API keys (optional, for cloud LLM)
+$env:NVIDIA_API_KEY = "nvapi-xxx"   # For DeepSeek-R1
+$env:OPENAI_API_KEY = "sk-xxx"      # For GPT-4o
+```
+
+### Dependencies
+
+Core packages installed via `requirements.txt`:
+- `torch>=2.0` (CUDA 11.8+ wheels)
+- `transformers>=4.40` (Qwen2-VL support)
+- `openai-whisper` (ASR)
+- `opencv-python` (video I/O)
+- `openai>=1.0` (unified LLM client)
+- `rich` (CLI interface)
+
+Full installation guide: [INSTALLATION.md](INSTALLATION.md)
+
+---
+
+## Usage
+
+### Basic Commands
+
+```bash
+# Full pipeline with script guidance
+python src/main.py --input ./videos --script ./script.txt
+
+# Auto-sequence without script
 python src/main.py --input ./videos
-```
 
-### Individual Steps
-```bash
-# Run specific steps
-python src/main.py --input ./videos --step 1    # Audio extraction
-python src/main.py --input ./videos --step 2    # Transcription
-python src/main.py --input ./videos --step 3    # Visual analysis
-python src/main.py --input ./videos --step 4c   # LLM summaries
-python src/main.py --input ./videos --step 5a   # Sequencing
-python src/main.py --input ./videos --step 5b   # Export XML
+# Specific steps only
+python src/main.py --input ./videos --step 2    # Transcription only
+python src/main.py --input ./videos --step 3    # Visual analysis only
+python src/main.py --input ./videos --step 5b   # Regenerate XML only
 ```
 
 ### Advanced Options
+
 ```bash
-# Different Whisper model (base/small/medium/large)
+# Whisper model selection (base/small/medium/large)
 python src/main.py --input ./videos --whisper-model medium
 
-# Switch LLM provider (NVIDIA/OpenAI/local)
-python src/main.py --input ./videos --llm-model gpt-4o --nvidia-api-key "sk-..."
-
-# Force ASR language (en/hi/te/auto)
+# Force language (en/hi/te/auto)
 python src/main.py --input ./videos --language en
 
-# CPU-only mode (no CUDA)
-python src/main.py --input ./videos --device cpu
+# GPU selection
+$env:CUDA_VISIBLE_DEVICES = "0"
+python src/main.py --input ./videos
 
-# GPU selection for multi-GPU systems
-CUDA_VISIBLE_DEVICES=0 python src/main.py --input ./videos
+# Alternative LLM provider
+python src/main.py --input ./videos --llm-model gpt-4o
 
-# Vision model selection
-python src/main.py --input ./videos --vision-model qwen2vl  # or clip
-
-# Verbose logging with debug output
+# Verbose logging
 python src/main.py --input ./videos --verbose
 ```
 
 ---
 
-## 📁 Output Structure
+## Output Structure
 
 ```
-your_videos/
-├── .AiEditor/
-│   ├── audio/                          # Extracted audio
-│   ├── transcriptions/                 # Whisper outputs
-│   ├── visual_tags/                    # Qwen2-VL analysis
-│   ├── final_metadata/                 # Complete timeline (35KB)
-│   ├── llm_summaries/                  # Video summaries (2-3KB)
-│   ├── digest_metadata/                # Ultra-light (1-2KB)
-│   ├── edl/edit_decision_list.json    # Sequence metadata
-│   └── project_timeline.fcpxml        # ← IMPORT THIS
-└── [your original videos - untouched]
+input_folder/
+├── .AiEditor/                              # Pipeline outputs
+│   ├── step1_summary.json                  # Ingestion metadata
+│   ├── step2_summary.json                  # Transcription summary
+│   ├── step3_summary.json                  # Visual analysis summary
+│   ├── audio/                              # Extracted PCM audio
+│   │   └── {video_id}.wav
+│   ├── transcriptions/                     # Whisper outputs
+│   │   └── {video_id}_transcription.json   # Word-level timestamps
+│   ├── keyframes/                          # Extracted frames
+│   │   └── {video_id}/                     # 1 folder per video
+│   ├── visual_tags/                        # VLM analysis
+│   │   └── {video_id}_tags.json            # Scene descriptions
+│   ├── final_metadata/                     # Full timeline (~35KB/video)
+│   ├── compressed_metadata/                # Lossless compression (~7KB)
+│   ├── llm_summaries/                      # DeepSeek summaries (~2KB)
+│   ├── digest_metadata/                    # Ultra-compressed (~1KB)
+│   ├── edl/                                # Edit decisions
+│   │   └── edit_decision_list.json
+│   └── project_timeline.fcpxml             # ← IMPORT THIS
+└── [original videos unchanged]
 ```
 
 ---
 
-## 🎓 Use Cases
+## Performance
 
-1. **Vlog Automation** - Auto-sequence talking-head + B-roll
-2. **Educational Content** - Match lectures to script
-3. **Documentary Editing** - Organize hours of footage
-4. **Multi-language Videos** - Handle code-switching content
+**Tested on**: 19 videos, 343 seconds, RTX 3060 12GB
 
----
+| Step | Time | Notes |
+|------|------|-------|
+| 1-2 | 2-3 min | Audio + transcription |
+| 3 | 8-12 min | Visual analysis (bottleneck) |
+| 4-5b | ~1 min | Compression + LLM + export |
+| **Total** | ~15 min | End-to-end |
 
-## 📈 Performance
-
-**Processing Time** (36 videos, ~30 min total duration):
-- Steps 1-2: 5-10 min (transcription)
-- Step 3: 20-30 min (visual analysis) ← slowest
-- Steps 4-5b: 2-3 min (compression, LLM, export)
-- **Total**: ~40-50 minutes
-
-**Hardware Recommended**:
-- NVIDIA GPU with 6+ GB VRAM (RTX 3060 or better)
-- 16 GB RAM
-- 50 GB disk space
-- CUDA 11.8+
-
-**CPU-only mode available** (2-3x slower)
+**Compression**: 785 KB → 23 KB (97% reduction, 33:1 ratio)
 
 ---
 
-## 🔬 Technical Innovation
+## Documentation
 
-### 1. Hierarchical Token Compression Architecture
-**Problem**: LLMs have context limits (32K-128K tokens), raw metadata exceeds this.
-**Solution**: Multi-stage lossy compression with semantic preservation:
-- **Step 4**: Full timeline (35KB/video, 100% fidelity) → Source of truth
-- **Step 4b**: Lossless compression (7KB, remove duplicates)
-- **Step 4c**: LLM summarization (2-3KB, narrative extraction)
-- **Step 4e**: Ultra-digest (1-2KB, keywords + durations)
-- **Result**: 10-15 videos fit in single LLM context window (97% reduction)
-
-### 2. Visual-Primary Timeline Architecture
-**Paradigm Shift**: Traditional NLEs are audio-waveform-driven. We use keyframe semantic embeddings as primary timeline, with speech as metadata overlay. Enables vision-first sequencing decisions.
-
-### 3. Dual-Stage Contextual Roll Classification
-**Stage 1 (Step 4c)**: Per-video analysis → Initial A-roll/B-roll/mixed classification  
-**Stage 2 (Step 5a)**: Cross-video context → Script-aware refinement during sequencing  
-**Result**: Context-aware track assignment (e.g., B-roll video becomes A-roll if script matches)
-
-### 4. Zero-Data-Loss Compression Pipeline
-Full metadata preserved at Step 4 (source of truth). All downstream compressions (4b-4e) are non-destructive transformations for LLM optimization. Original timeline always available for reconstruction.
-
-### 5. Multi-Provider LLM Abstraction Layer
-OpenAI-compatible client wrapper enables seamless switching between:
-- Cloud APIs (NVIDIA AI, OpenAI, Anthropic)
-- Local inference (Ollama, vLLM, text-generation-webui)
-- Custom endpoints (any OpenAI-compatible server)
-Single codebase, zero vendor lock-in.
+| Document | Description |
+|----------|-------------|
+| [INSTALLATION.md](INSTALLATION.md) | Setup instructions |
+| [PIPELINE.md](PIPELINE.md) | Pipeline documentation |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System diagrams |
+| [USAGE.md](USAGE.md) | CLI reference |
 
 ---
 
-## 🛠️ Technology Stack
+## Limitations
 
-**Core Frameworks**:
-- Python 3.8+ (type hints, async I/O)
-- PyTorch 2.x (CUDA 11.8+, mixed-precision inference)
-- OpenCV 4.x (video I/O, frame extraction)
-- FFmpeg (libav: audio demuxing, format conversion)
+- GPU: Qwen2-VL requires 6GB VRAM minimum
+- LLM: Cloud API needed for best sequencing
+- Audio: Low-quality degrades ASR accuracy
 
-**AI/ML Stack**:
-- Transformers (Hugging Face: model loading, tokenization)
-- Whisper (OpenAI: multilingual ASR with forced alignment)
-- Qwen2-VL-2B (Alibaba: vision-language model, BFloat16)
-- OpenAI Client (unified LLM interface: NVIDIA/OpenAI/local)
+## Future Work
 
-**Infrastructure**:
-- Click (CLI framework with decorators)
-- Rich (TUI: progress bars, syntax highlighting, tables)
-- Pydantic V2 (data validation, settings management)
-- JSON Schema (structured LLM outputs)
-
-**Deployment**:
-- CUDA Toolkit 11.8+ (GPU acceleration)
-- cuDNN 8.x (optimized neural network primitives)
-- Virtual environments (venv: isolated dependencies)
+- B-roll matching via CLIP similarity
+- Background music with auto-ducking
+- Multi-track output (V1, V2, A1, A2)
 
 ---
 
-## 📚 Documentation
+## License
 
-- [INSTALLATION.md](INSTALLATION.md) - Detailed setup guide
-- [PIPELINE.md](PIPELINE.md) - Technical architecture
-- [ARCHITECTURE.md](ARCHITECTURE.md) - Visual diagrams
-- [STATUS.md](STATUS.md) - Implementation status
-- [SUBMISSION_README.md](SUBMISSION_README.md) - Academic submission details
+MIT License - See [LICENSE](LICENSE)
 
 ---
 
-## 🚧 Future Enhancements
-
-- **Step 6**: B-roll matching (keyword + CLIP similarity)
-- **Step 7**: Music integration (auto-ducking)
-- **Step 8**: Audio cleanup (normalization, noise reduction)
-- **Step 9**: Color grading (automatic corrections)
-- **Step 10**: Multi-format export
-
----
-
-## 📄 License
-
-MIT License - See LICENSE file
-
----
-
-## 🎯 Project Status
-
-✅ **Production Ready** (Steps 1-5b Complete)  
-🚀 **Tested** on 30+ video projects  
-📦 **Submission Ready** for IIT Ropar
-
----
-
-**Built for**: IIT Ropar Submission  
-**Date**: January 2026  
-**Status**: Complete end-to-end pipeline
+**IIT Ropar | End Semester Project | January 2026**

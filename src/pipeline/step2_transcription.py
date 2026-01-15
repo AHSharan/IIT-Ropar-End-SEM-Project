@@ -116,8 +116,7 @@ class Step2Transcription:
     
     def _load_whisper_model(self):
         """Load Whisper model."""
-        logger.info(f"\nLoading Whisper model: {self.config.whisper_config.model_size}")
-        logger.info(f"Device: {self.config.whisper_config.device}")
+        logger.info(f"[Transcription Model] Whisper {self.config.whisper_config.model_size} ({self.config.whisper_config.device})")
         
         try:
             self.model = whisper.load_model(

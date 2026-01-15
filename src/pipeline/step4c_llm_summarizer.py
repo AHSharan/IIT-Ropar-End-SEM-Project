@@ -31,10 +31,9 @@ logger = logging.getLogger(__name__)
 class Step4cLLMSummarizer:
     """LLM-based video summarizer using DeepSeek-R1 via NVIDIA API."""
     
-    # Default NVIDIA API settings (NVIDIA hosts DeepSeek-R1, not OpenAI)
+    # Default NVIDIA API settings
     DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
     DEFAULT_MODEL = "deepseek-ai/deepseek-r1"
-    DEFAULT_API_KEY = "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"
     
     def __init__(
         self,
@@ -48,20 +47,21 @@ class Step4cLLMSummarizer:
         
         Args:
             config: Pipeline configuration
-            api_key: NVIDIA API key (or set NVIDIA_API_KEY env var)
-            model: Model to use (default: deepseek-ai/deepseek-r1)
-            base_url: API base URL (default: NVIDIA API)
+            api_key: NVIDIA API key (required via env var NVIDIA_API_KEY)
+            model: LLM model to use
+            base_url: API base URL
         """
         self.config = config
         
-        # API configuration - use provided key, env var, or default
-        self.api_key = api_key or os.getenv("NVIDIA_API_KEY") or self.DEFAULT_API_KEY
+        # API configuration - require env var
+        self.api_key = api_key or os.getenv("NVIDIA_API_KEY")
+        if not self.api_key:
+            raise ValueError("NVIDIA_API_KEY environment variable required")
         
         self.model = model or self.DEFAULT_MODEL
         self.base_url = base_url or self.DEFAULT_BASE_URL
         
         # Initialize OpenAI-compatible client for NVIDIA API
-        # (NVIDIA's API follows OpenAI's format, so we use the openai library)
         self.client = OpenAI(
             base_url=self.base_url,
             api_key=self.api_key
@@ -73,6 +73,13 @@ class Step4cLLMSummarizer:
         
         # Initialize Rich console for better output
         self.console = Console()
+        
+        # Display model information
+        logger.info(f"[LLM Model] {self.model}")
+        if self.base_url == self.DEFAULT_BASE_URL:
+            logger.info(f"[Provider] NVIDIA AI Endpoints")
+        else:
+            logger.info(f"[Provider] Custom: {self.base_url}")
         
         # Load the prompt template
         self.prompt_template = self._load_prompt_template()

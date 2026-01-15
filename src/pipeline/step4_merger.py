@@ -18,8 +18,20 @@ class Step4Merger:
         self.transcription_folder = config.transcription_folder
         self.visual_tags_folder = config.visual_tags_folder
         self.output_folder = config.final_metadata_folder
+        self.step1_metadata = self._load_step1_metadata()
         
         logger.info("Step 4: Audio-Visual Merger initialized")
+    
+    def _load_step1_metadata(self) -> Dict[str, Any]:
+        """Load Step 1 metadata summary for video metadata lookup."""
+        step1_summary_path = self.config.metadata_folder / "step1_summary.json"
+        if step1_summary_path.exists():
+            logger.info(f"Loading Step 1 metadata from {step1_summary_path}")
+            with open(step1_summary_path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        else:
+            logger.warning("Step 1 metadata not found - video metadata will be incomplete")
+            return {}
     
     def process(self, video_files: List[Path]) -> Dict[str, Any]:
         """
@@ -204,20 +216,20 @@ class Step4Merger:
         keyframes_with_speech = sum(1 for entry in timeline if entry["has_speech"])
         keyframes_without_speech = total_keyframes - keyframes_with_speech
         
-        # Get video duration from Step 1 metadata if available
-        video_duration = visual_data.get("duration", 0.0)
-        if video_duration == 0.0:
-            video_duration = transcription_data.get("duration", 0.0)
+        # Get video metadata from Step 1 (proper source of truth)
+        step1_meta = self._get_video_metadata_from_step1(video_path)
         
-        # Get complete metadata from Step 1 (via visual_data)
+        # Use Step 1 metadata if available, otherwise fall back to visual_data
         video_metadata = {
-            "duration": round(video_duration, 2),
-            "width": visual_data.get("width", 0),
-            "height": visual_data.get("height", 0),
-            "fps": visual_data.get("fps", 0),
-            "codec": visual_data.get("codec", "unknown"),
-            "bitrate": visual_data.get("bitrate", 0)
+            "duration": step1_meta.get("duration", visual_data.get("duration", 0.0)),
+            "width": step1_meta.get("width", visual_data.get("width", 0)),
+            "height": step1_meta.get("height", visual_data.get("height", 0)),
+            "fps": step1_meta.get("fps", visual_data.get("fps", 0)),
+            "codec": step1_meta.get("codec", visual_data.get("codec", "unknown")),
+            "bitrate": step1_meta.get("bitrate", visual_data.get("bitrate", 0))
         }
+        
+        video_duration = video_metadata["duration"]
         
         # Create final structure
         merged_data = {
@@ -309,6 +321,40 @@ class Step4Merger:
         
         return segment.get("end")
     
+    def _get_video_metadata_from_step1(self, video_path: Path) -> Dict[str, Any]:
+        """
+        Get video metadata from Step 1 summary by matching video path.
+        
+        Args:
+            video_path: Path to video file
+            
+        Returns:
+            Metadata dict with duration, width, height, fps, codec, bitrate
+        """
+        if not self.step1_metadata:
+            return {}
+        
+        # Step 1 stores videos by hash in 'results' dict
+        results = self.step1_metadata.get('results', {})
+        
+        # Find matching video by comparing video_path
+        video_path_str = str(video_path.absolute())
+        for file_hash, video_info in results.items():
+            if video_info.get('video_path') == video_path_str:
+                metadata = video_info.get('metadata', {})
+                logger.debug(f"Found Step 1 metadata for {video_path.name}: {metadata.get('duration')}s, {metadata.get('width')}x{metadata.get('height')}, {metadata.get('fps')}fps")
+                return metadata
+        
+        # Fallback: try matching by video name
+        for file_hash, video_info in results.items():
+            if video_info.get('video_name') == video_path.name:
+                metadata = video_info.get('metadata', {})
+                logger.debug(f"Found Step 1 metadata by name for {video_path.name}")
+                return metadata
+        
+        logger.warning(f"No Step 1 metadata found for {video_path.name}")
+        return {}
+    
     def _create_empty_timeline(
         self, 
         video_id: str, 
@@ -319,14 +365,7 @@ class Step4Merger:
         logger.warning(f"Creating audio-only timeline for {video_id}")
         
         segments = transcription_data.get("segments", [])
-    def _create_empty_timeline(
-        self, 
-        video_id: str, 
-        video_path: Path, 
-        transcription_data: Dict
-    ) -> Dict[str, Any]:
-        """Create timeline when no visual keyframes available (fallback)."""
-        logger.warning(f"Creating audio-only timeline for {video_id}")
+        timeline = [{"timestamp": seg.get("start", 0), "text": seg.get("text", "")} for seg in segments]
         
         return {
             "video_id": video_id,

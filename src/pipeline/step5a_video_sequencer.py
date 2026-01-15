@@ -26,7 +26,6 @@ class Step5aVideoSequencer:
     # Default NVIDIA API settings
     DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
     DEFAULT_MODEL = "deepseek-ai/deepseek-r1"
-    DEFAULT_API_KEY = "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"
     
     def __init__(
         self,
@@ -39,13 +38,15 @@ class Step5aVideoSequencer:
         
         Args:
             config: Pipeline configuration
-            api_key: NVIDIA API key (optional, uses default if not provided)
-            model: LLM model to use (default: deepseek-ai/deepseek-r1)
+            api_key: NVIDIA API key (required via env var NVIDIA_API_KEY)
+            model: LLM model to use
         """
         self.config = config
         
-        # API configuration
-        self.api_key = api_key or os.getenv("NVIDIA_API_KEY") or self.DEFAULT_API_KEY
+        # API configuration - require env var
+        self.api_key = api_key or os.getenv("NVIDIA_API_KEY")
+        if not self.api_key:
+            raise ValueError("NVIDIA_API_KEY environment variable required")
         self.model = model or self.DEFAULT_MODEL
         self.base_url = self.DEFAULT_BASE_URL
         
@@ -56,9 +57,10 @@ class Step5aVideoSequencer:
         # Initialize Rich console
         self.console = Console()
         
-        self.console.print(f"[cyan]Initializing Video Sequencer (Step 5a)...[/cyan]")
-        self.console.print(f"  Model: [yellow]{self.model}[/yellow]")
-        self.console.print(f"  Base URL: [yellow]{self.base_url}[/yellow]")
+        self.console.print(f"[cyan]Step 5a: Video Sequencing[/cyan]")
+        logger.info(f"[LLM Model] {self.model}")
+        if self.base_url == "https://integrate.api.nvidia.com/v1":
+            logger.info(f"[Provider] NVIDIA AI Endpoints")
         
         # Initialize OpenAI-compatible client
         try:
@@ -66,7 +68,6 @@ class Step5aVideoSequencer:
                 base_url=self.base_url,
                 api_key=self.api_key
             )
-            self.console.print(f"[green]✓[/green] OpenAI client initialized")
         except Exception as e:
             self.console.print(f"[red]✗[/red] Failed to initialize OpenAI client: {e}")
             logger.error(f"Failed to initialize OpenAI client: {e}")
@@ -91,7 +92,7 @@ class Step5aVideoSequencer:
         script_data = self._load_script()
         
         if script_data:
-            self.console.print(f"[green]✓[/green] Script loaded: {len(script_data.get('condensed_text', ''))} chars")
+            pass  # Script loaded
         else:
             self.console.print(f"[yellow]⚠[/yellow] No script - will sequence based on video content only")
         
@@ -102,7 +103,7 @@ class Step5aVideoSequencer:
             logger.error("No video summaries found. Run Step 4c first.")
             return None
         
-        self.console.print(f"[cyan]Loaded {len(video_summaries)} video summaries[/cyan]")
+        # Video summaries loaded
         
         # Generate EDL with LLM
         with Progress(
@@ -121,9 +122,7 @@ class Step5aVideoSequencer:
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(edl, f, indent=2, ensure_ascii=False)
         
-        self.console.print(f"[green]✓[/green] EDL saved: {output_file.name}")
-        self.console.print(f"  Videos sequenced: {len(edl.get('sequence', []))}")
-        self.console.print(f"  Total duration: {edl.get('estimated_duration_seconds', 0)} seconds")
+        self.console.print(f"[green]✓[/green] Timeline sequenced: {len(edl.get('sequence', []))} clips, {edl.get('estimated_duration_seconds', 0)}s")
         
         return edl
     
@@ -182,7 +181,7 @@ class Step5aVideoSequencer:
         user_message = self._build_user_message(script_data, video_summaries)
         
         try:
-            self.console.print(f"[cyan]Calling LLM for video sequencing...[/cyan]")
+            # Calling LLM for sequencing
             
             completion = self.client.chat.completions.create(
                 model=self.model,
@@ -206,17 +205,7 @@ class Step5aVideoSequencer:
             if not response:
                 raise ValueError("Empty response from LLM")
             
-            self.console.print(f"[green]✓[/green] LLM response received ({len(response)} chars)")
-            
-            # Debug: Save raw response
-            debug_file = self.config.output_folder / "step5a_debug_response.txt"
-            with open(debug_file, 'w', encoding='utf-8') as f:
-                f.write(f"=== MESSAGE ATTRIBUTES ===\n")
-                f.write(f"Has content: {hasattr(message, 'content')}\n")
-                f.write(f"Has reasoning_content: {hasattr(message, 'reasoning_content')}\n")
-                f.write(f"\n=== RESPONSE ===\n")
-                f.write(response)
-            logger.info(f"Debug response saved to: {debug_file}")
+            # Response received
             
             # Parse JSON response
             parsed_edl = self._parse_llm_response(response)

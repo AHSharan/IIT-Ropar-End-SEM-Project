@@ -27,7 +27,6 @@ class ScriptProcessor:
     # Default NVIDIA API settings
     DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
     DEFAULT_MODEL = "deepseek-ai/deepseek-r1"
-    DEFAULT_API_KEY = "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"
     
     def __init__(
         self, 
@@ -40,13 +39,15 @@ class ScriptProcessor:
         
         Args:
             config: Pipeline configuration
-            api_key: NVIDIA API key (optional, uses default if not provided)
-            model: LLM model to use (default: deepseek-r1)
+            api_key: NVIDIA API key (required via env var NVIDIA_API_KEY)
+            model: LLM model to use
         """
         self.config = config
         
-        # API configuration
-        self.api_key = api_key or os.getenv("NVIDIA_API_KEY") or self.DEFAULT_API_KEY
+        # API configuration - require env var
+        self.api_key = api_key or os.getenv("NVIDIA_API_KEY")
+        if not self.api_key:
+            raise ValueError("NVIDIA_API_KEY environment variable required")
         self.model = model or self.DEFAULT_MODEL
         self.base_url = self.DEFAULT_BASE_URL
         
@@ -57,10 +58,10 @@ class ScriptProcessor:
         # Initialize Rich console first
         self.console = Console()
         
-        self.console.print(f"[cyan]Initializing Script Processor...[/cyan]")
-        self.console.print(f"  Model: [yellow]{self.model}[/yellow]")
-        self.console.print(f"  Base URL: [yellow]{self.base_url}[/yellow]")
-        self.console.print(f"  API Key: [yellow]{self.api_key[:20] if self.api_key else 'None'}...[/yellow]")
+        self.console.print(f"[cyan]Processing Script[/cyan]")
+        logger.info(f"[LLM Model] {self.model}")
+        if self.base_url == "https://integrate.api.nvidia.com/v1":
+            logger.info(f"[Provider] NVIDIA AI Endpoints")
         
         # Initialize OpenAI-compatible client for NVIDIA API
         try:
@@ -68,7 +69,7 @@ class ScriptProcessor:
                 base_url=self.base_url,
                 api_key=self.api_key
             )
-            self.console.print(f"[green]✓[/green] OpenAI client initialized")
+            pass  # Client initialized
         except Exception as e:
             self.console.print(f"[red]✗[/red] Failed to initialize OpenAI client: {e}")
             logger.error(f"Failed to initialize OpenAI client: {e}")
@@ -117,10 +118,8 @@ class ScriptProcessor:
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(processed_script, f, indent=2, ensure_ascii=False)
         
-        self.console.print(f"[green]✓[/green] Script processed: {output_file.name}")
-        self.console.print(f"  Original: {len(raw_script)} chars")
-        self.console.print(f"  Condensed: {len(processed_script['condensed_text'])} chars")
-        self.console.print(f"  Compression: {int(len(processed_script['condensed_text']) / len(raw_script) * 100)}%")
+        compression = int(len(processed_script['condensed_text']) / len(raw_script) * 100)
+        self.console.print(f"[green]✓[/green] Script condensed: {compression}% of original")
         
         return processed_script
     
@@ -150,8 +149,7 @@ class ScriptProcessor:
 Generate the JSON analysis now."""
 
         try:
-            self.console.print(f"[cyan]Calling NVIDIA API...[/cyan]")
-            self.console.print(f"  Model: [yellow]{self.model}[/yellow]")
+            # Calling LLM API
             logger.info(f"Calling NVIDIA API with model: {self.model}")
             # Call NVIDIA API
             completion = self.client.chat.completions.create(
@@ -178,7 +176,7 @@ Generate the JSON analysis now."""
             if not response:
                 raise ValueError("Empty response from LLM")
             
-            self.console.print(f"[green]✓[/green] LLM response received ({len(response)} chars)")
+            # Response received
             
             # Parse JSON response
             parsed_response = self._parse_llm_response(response)

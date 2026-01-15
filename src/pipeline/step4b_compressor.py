@@ -63,7 +63,12 @@ class Step4bCompressor:
             },
             "language": data['language'],
             "speech_timeline": speech_timeline,
-            "visual_segments": compressed_timeline,
+            "timeline": compressed_timeline,  # Keep for compatibility with digest/sequencer
+            "visual_segments": compressed_timeline,  # Alias for clarity
+            "duration_seconds": data['metadata'].get('duration', 0),  # Add for digest creator
+            "fps": data['metadata'].get('fps', 0),  # Add for digest creator
+            "width": data['metadata'].get('width', 0),  # Add for digest creator
+            "height": data['metadata'].get('height', 0),  # Add for digest creator
             "summary": {
                 "original_keyframes": data['summary']['total_keyframes'],
                 "compressed_segments": len(compressed_timeline),
@@ -119,9 +124,115 @@ class Step4bCompressor:
             "avg_edge_density": round(avg_edge_density, 4) if avg_edge_density else None
         }
     
+    def _is_unknown_frame(self, frame: Dict) -> bool:
+        """
+        Hybrid strategy to detect unknown/failed analysis frames
+        
+        Primary indicators (any = unknown):
+        - Description contains "Analysis unavailable"
+        - Description contains "No scene description"
+        - shot_type == "unknown"
+        
+        Secondary indicators (3+ = unknown):
+        - location_type == "unknown"
+        - indoor_outdoor == "unknown"
+        - lighting == "unknown"
+        - angle == "unknown"
+        - movement == "unknown"
+        """
+        # Primary: Check description
+        description = frame.get('description', '')
+        if 'Analysis unavailable' in description:
+            return True
+        
+        visual = frame.get('visual', {})
+        scene = visual.get('scene', {})
+        
+        if 'No scene description' in scene.get('description', ''):
+            return True
+        
+        # Primary: Check shot_type
+        if visual.get('camera', {}).get('shot_type') == 'unknown':
+            return True
+        
+        if frame.get('shot_type') == 'unknown':
+            return True
+        
+        # Secondary: Count unknown fields
+        unknown_count = 0
+        if scene.get('location_type') == 'unknown':
+            unknown_count += 1
+        if scene.get('indoor_outdoor') == 'unknown':
+            unknown_count += 1
+        if scene.get('lighting') == 'unknown':
+            unknown_count += 1
+        if visual.get('camera', {}).get('angle') == 'unknown':
+            unknown_count += 1
+        if visual.get('camera', {}).get('movement') == 'unknown':
+            unknown_count += 1
+        
+        # If 3+ secondary fields are unknown, it's likely a failed frame
+        return unknown_count >= 3
+    
+    def _filter_unknown_frames(self, timeline: List[Dict], min_frames: int = 5) -> Tuple[List[Dict], Dict]:
+        """
+        Filter out unknown frames from timeline
+        
+        Args:
+            timeline: Full timeline with all frames
+            min_frames: Minimum frames to keep (even if unknown)
+            
+        Returns:
+            (filtered_timeline, stats_dict)
+        """
+        total_frames = len(timeline)
+        
+        # Identify unknown frames
+        valid_frames = []
+        unknown_frames = []
+        
+        for frame in timeline:
+            if self._is_unknown_frame(frame):
+                unknown_frames.append(frame)
+            else:
+                valid_frames.append(frame)
+        
+        unknown_count = len(unknown_frames)
+        unknown_ratio = unknown_count / total_frames if total_frames > 0 else 0
+        
+        # Decision logic
+        if len(valid_frames) < min_frames:
+            # Not enough valid frames, keep everything
+            logger.warning(f"Only {len(valid_frames)} valid frames found (< {min_frames}), keeping all frames")
+            filtered = timeline
+            removed = 0
+        elif unknown_ratio > 0.4:
+            # High unknown ratio (>40%), remove all unknown frames
+            logger.info(f"High unknown ratio ({unknown_ratio*100:.1f}%), removing {unknown_count} unknown frames")
+            filtered = valid_frames
+            removed = unknown_count
+        else:
+            # Low unknown ratio, keep all frames for continuity
+            logger.info(f"Low unknown ratio ({unknown_ratio*100:.1f}%), keeping all frames")
+            filtered = timeline
+            removed = 0
+        
+        stats = {
+            'total_frames': total_frames,
+            'unknown_frames': unknown_count,
+            'unknown_ratio': round(unknown_ratio * 100, 1),
+            'removed_frames': removed,
+            'kept_frames': len(filtered)
+        }
+        
+        return filtered, stats
+    
     def _aggregate_frames_to_segments(self, timeline: List[Dict]) -> List[Dict]:
         """
         Aggregate consecutive similar frames into segments using fuzzy logic
+        
+        STEP 1: Filter unknown frames (hybrid strategy)
+        STEP 2: Aggregate valid frames into segments
         
         Break points:
         - Shot type change (close-up → medium-shot)
@@ -132,6 +243,16 @@ class Step4bCompressor:
         """
         if not timeline:
             return []
+        
+        # STEP 1: Filter unknown frames using hybrid strategy
+        filtered_timeline, filter_stats = self._filter_unknown_frames(timeline, min_frames=5)
+        
+        # Log filtering results
+        if filter_stats['removed_frames'] > 0:
+            logger.info(f"  Filtered: {filter_stats['removed_frames']} unknown frames removed ({filter_stats['unknown_ratio']}% were unknown)")
+        
+        # Use filtered timeline for aggregation
+        timeline = filtered_timeline
         
         segments = []
         current_segment = {

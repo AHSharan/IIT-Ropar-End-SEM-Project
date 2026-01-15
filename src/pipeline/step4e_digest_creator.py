@@ -59,7 +59,7 @@ class Step4eDigestCreator:
             self.console.print(f"[red]✗[/red] No merged metadata files found")
             return None
         
-        self.console.print(f"[cyan]Found {len(metadata_files)} videos to process[/cyan]")
+        # Processing videos
         
         # Process each file
         stats = {
@@ -113,10 +113,7 @@ class Step4eDigestCreator:
         # Calculate compression ratio
         compression_ratio = (1 - stats["total_output_size"] / stats["total_input_size"]) * 100
         
-        self.console.print(f"[green]✓[/green] Created {stats['successful']} digests")
-        self.console.print(f"  Input size: {stats['total_input_size'] / 1024:.1f} KB")
-        self.console.print(f"  Output size: {stats['total_output_size'] / 1024:.1f} KB")
-        self.console.print(f"  Compression: {compression_ratio:.1f}%")
+        self.console.print(f"[green]✓[/green] Created {stats['successful']} digests ({compression_ratio:.1f}% compression)")
         
         if stats["failed"] > 0:
             self.console.print(f"[yellow]⚠[/yellow] {stats['failed']} files failed")

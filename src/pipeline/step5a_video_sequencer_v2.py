@@ -1,4 +1,4 @@
-"""
+﻿"""
 Step 5a: Video Sequencer V2 - Two-Phase Batched LLM Classification
 
 Phase 1: Batch Classification (3 parallel calls of 10 videos each)
@@ -38,7 +38,6 @@ class Step5aVideoSequencerV2:
     # Default NVIDIA API settings
     DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
     DEFAULT_MODEL = "deepseek-ai/deepseek-r1"
-    DEFAULT_API_KEY = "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"
     
     # Batch configuration
     BATCH_SIZE = 10
@@ -54,13 +53,15 @@ class Step5aVideoSequencerV2:
         
         Args:
             config: Pipeline configuration
-            api_key: NVIDIA API key (optional, uses default if not provided)
-            model: LLM model to use (default: deepseek-ai/deepseek-r1)
+            api_key: NVIDIA API key (required via env var NVIDIA_API_KEY)
+            model: LLM model to use
         """
         self.config = config
         
-        # API configuration
-        self.api_key = api_key or os.getenv("NVIDIA_API_KEY") or self.DEFAULT_API_KEY
+        # API configuration - require env var
+        self.api_key = api_key or os.getenv("NVIDIA_API_KEY")
+        if not self.api_key:
+            raise ValueError("NVIDIA_API_KEY environment variable required")
         self.model = model or self.DEFAULT_MODEL
         self.base_url = self.DEFAULT_BASE_URL
         
@@ -81,9 +82,9 @@ class Step5aVideoSequencerV2:
                 base_url=self.base_url,
                 api_key=self.api_key
             )
-            self.console.print(f"[green]✓[/green] OpenAI client initialized")
+            self.console.print(f"[green]âœ“[/green] OpenAI client initialized")
         except Exception as e:
-            self.console.print(f"[red]✗[/red] Failed to initialize OpenAI client: {e}")
+            self.console.print(f"[red]âœ—[/red] Failed to initialize OpenAI client: {e}")
             logger.error(f"Failed to initialize OpenAI client: {e}")
             raise
         
@@ -105,9 +106,9 @@ class Step5aVideoSequencerV2:
         # Load script
         script_data = self._load_script()
         if script_data:
-            self.console.print(f"[green]✓[/green] Script loaded: {len(script_data.get('condensed_text', ''))} chars")
+            self.console.print(f"[green]âœ“[/green] Script loaded: {len(script_data.get('condensed_text', ''))} chars")
         else:
-            self.console.print(f"[yellow]⚠[/yellow] No script - will sequence based on video content only")
+            self.console.print(f"[yellow]âš [/yellow] No script - will sequence based on video content only")
         
         # Load digest metadata
         digests = self._load_digests()
@@ -117,16 +118,20 @@ class Step5aVideoSequencerV2:
         
         self.console.print(f"[cyan]Loaded {len(digests)} video digests[/cyan]")
         
+        # Extract scene IDs
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        self.console.print(f"[cyan]Detected {len(scene_ids)} scenes: {', '.join(scene_ids)}[/cyan]")
+        
         # Phase 1: Batch Classification
-        self.console.print("\n[bold cyan]═══ PHASE 1: BATCH CLASSIFICATION ═══[/bold cyan]")
-        batch_results = self._phase1_batch_classification(script_data, digests)
+        self.console.print("\n[bold cyan]â•â•â• PHASE 1: BATCH CLASSIFICATION â•â•â•[/bold cyan]")
+        batch_results = self._phase1_batch_classification(script_data, digests, scene_ids)
         
         # Phase 2: Global Refinement
-        self.console.print("\n[bold cyan]═══ PHASE 2: GLOBAL REFINEMENT ═══[/bold cyan]")
+        self.console.print("\n[bold cyan]â•â•â• PHASE 2: GLOBAL REFINEMENT â•â•â•[/bold cyan]")
         refined_classifications = self._phase2_global_refinement(script_data, batch_results, digests)
         
         # Phase 3: Scene Ordering
-        self.console.print("\n[bold cyan]═══ PHASE 3: SCENE ORDERING ═══[/bold cyan]")
+        self.console.print("\n[bold cyan]â•â•â• PHASE 3: SCENE ORDERING â•â•â•[/bold cyan]")
         edl = self._phase3_scene_ordering(script_data, refined_classifications, digests)
         
         # Save EDL
@@ -134,10 +139,78 @@ class Step5aVideoSequencerV2:
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(edl, f, indent=2, ensure_ascii=False)
         
-        self.console.print(f"\n[green]✓[/green] EDL saved: {output_file.name}")
+        self.console.print(f"\n[green]âœ“[/green] EDL saved: {output_file.name}")
         self._print_edl_summary(edl)
-        
+
         return edl
+
+    def _extract_scene_descriptions(self, script_text: str, scene_ids: List[str]) -> str:
+        """Extract scene descriptions from actual script content."""
+        import re
+        
+        if not script_text:
+            return "No script provided - classify based on video content only."
+        
+        descriptions = []
+        
+        # Split script by scene markers
+        scene_pattern = r'SCENE\s+(\d+)[:\s]*(.*?)(?=SCENE\s+\d+|$)'
+        matches = re.findall(scene_pattern, script_text, re.IGNORECASE | re.DOTALL)
+        
+        number_to_word = {
+            '1': 'one', '2': 'two', '3': 'three', '4': 'four', '5': 'five',
+            '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine', '10': 'ten'
+        }
+        
+        for scene_num, content in matches:
+            scene_id = f"scene_{number_to_word.get(scene_num, scene_num)}"
+            
+            # Clean up content
+            content = content.strip()
+            
+            # Extract key dialogue (text in quotes)
+            dialogues = re.findall(r"'([^']+)'", content)
+            key_phrases = ', '.join([f'"{d[:60]}"' for d in dialogues[:4]]) if dialogues else "No dialogue found"
+            
+            descriptions.append(f"""**{scene_id}**:
+{content[:250]}
+Key speech to match: {key_phrases}
+""")
+        
+        if not descriptions:
+            # Fallback: just show the whole condensed script
+            return f"**Full Script**:\n{script_text[:800]}"
+        
+        return "\n".join(descriptions)
+
+    def _extract_scenes_from_script(self, script_text: str)-> List[str]:
+        """Dynamically extract scene identifiers from script text."""
+        import re
+        
+        # Look for patterns like "SCENE 1:", "Scene Two:", etc.
+        scene_pattern = r'SCENE\s+(\d+|ONE|TWO|THREE|FOUR|FIVE|SIX|SEVEN|EIGHT|NINE|TEN)'
+        matches = re.findall(scene_pattern, script_text, re.IGNORECASE)
+        
+        if not matches:
+            # No scenes found, return default single scene
+            return ['scene_one']
+        
+        # Convert to scene IDs
+        number_map = {
+            '1': 'one', '2': 'two', '3': 'three', '4': 'four', '5': 'five',
+            '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine', '10': 'ten',
+            'ONE': 'one', 'TWO': 'two', 'THREE': 'three', 'FOUR': 'four', 'FIVE': 'five',
+            'SIX': 'six', 'SEVEN': 'seven', 'EIGHT': 'eight', 'NINE': 'nine', 'TEN': 'ten'
+        }
+        
+        scene_ids = []
+        for match in matches:
+            scene_num = number_map.get(match.upper(), match.lower())
+            scene_id = f"scene_{scene_num}"
+            if scene_id not in scene_ids:  # Avoid duplicates
+                scene_ids.append(scene_id)
+        
+        return scene_ids
     
     def _load_script(self) -> Optional[Dict[str, Any]]:
         """Load condensed script from Step 'script'."""
@@ -149,39 +222,36 @@ class Step5aVideoSequencerV2:
             return None
         
         with open(script_file, 'r', encoding='utf-8') as f:
-            return json.load(f)
+            script_data = json.load(f)
+        
+        # Extract dynamic scenes from script
+        script_text = script_data.get('condensed_text', '') or script_data.get('original_text', '')
+        script_data['_scene_ids'] = self._extract_scenes_from_script(script_text)
+        logger.info(f"Detected scenes: {script_data['_scene_ids']}")
+        
+        return script_data
     
     def _load_digests(self) -> List[Dict[str, Any]]:
-        """Load all digest metadata from Step 4e and enrich with duration from final_metadata."""
-        digest_folder = self.config.output_folder / "digest_metadata"
-        metadata_folder = self.config.output_folder / "final_metadata"
+        """Load compressed metadata directly for full video information."""
+        compressed_folder = self.config.output_folder / "compressed_metadata"
         
-        if not digest_folder.exists():
-            logger.error(f"Digest folder not found: {digest_folder}")
+        if not compressed_folder.exists():
+            logger.error(f"Compressed metadata folder not found: {compressed_folder}")
             return []
         
-        digests = []
-        for digest_file in digest_folder.glob("*_digest.json"):
-            with open(digest_file, 'r', encoding='utf-8') as f:
-                digest = json.load(f)
+        metadata_list = []
+        for compressed_file in compressed_folder.glob("*_compressed.json"):
+            with open(compressed_file, 'r', encoding='utf-8') as f:
+                compressed = json.load(f)
             
-            # Load duration from final_metadata
-            video_id = digest.get('video_id', '')
-            if video_id:
-                metadata_file = metadata_folder / f"{video_id}_merged.json"
-                if metadata_file.exists():
-                    with open(metadata_file, 'r', encoding='utf-8') as f:
-                        metadata = json.load(f)
-                        # Add duration_seconds from final_metadata
-                        digest['duration_seconds'] = metadata.get('duration_seconds', 0)
-                        logger.debug(f"Loaded duration for {video_id}: {digest['duration_seconds']}s")
-                else:
-                    logger.warning(f"No final_metadata found for {video_id}, duration will be 0")
-                    digest['duration_seconds'] = 0
+            # Extract video_id from filename
+            video_id = compressed_file.stem.replace('_compressed', '')
+            compressed['video_id'] = video_id
             
-            digests.append(digest)
+            metadata_list.append(compressed)
         
-        return digests
+        logger.info(f"Loaded {len(metadata_list)} compressed metadata files")
+        return metadata_list
     
     # ========================================================================
     # PHASE 1: BATCH CLASSIFICATION
@@ -190,10 +260,14 @@ class Step5aVideoSequencerV2:
     def _phase1_batch_classification(
         self, 
         script_data: Optional[Dict[str, Any]], 
-        digests: List[Dict[str, Any]]
+        digests: List[Dict[str, Any]],
+        scene_ids: List[str]
     ) -> List[Dict[str, Any]]:
         """
         Phase 1: Classify videos into scenes in batches of 10.
+        
+        Args:
+            scene_ids: Dynamic list of scene IDs from script
         
         Returns:
             List of batch results, each containing classified videos
@@ -217,22 +291,25 @@ class Step5aVideoSequencerV2:
             for i, batch in enumerate(batches, 1):
                 progress.update(task, description=f"[cyan]Classifying batch {i}/{len(batches)}...")
                 
-                result = self._classify_batch(script_data, batch, i)
+                result = self._classify_batch(script_data, batch, i, scene_ids)
                 batch_results.append(result)
                 
                 progress.advance(task)
         
-        self.console.print(f"[green]✓[/green] Classified {len(batch_results)} batches")
+        self.console.print(f"[green]âœ“[/green] Classified {len(batch_results)} batches")
         return batch_results
     
     def _classify_batch(
         self, 
         script_data: Optional[Dict[str, Any]], 
         batch: List[Dict[str, Any]], 
-        batch_num: int
+        batch_num: int,
+        scene_ids: List[str]
     ) -> Dict[str, Any]:
         """Classify a single batch of videos into scenes."""
-        prompt = self._build_batch_classification_prompt()
+        # Get script text for dynamic scene descriptions
+        script_text = script_data.get('condensed_text', '') if script_data else ''
+        prompt = self._build_batch_classification_prompt(scene_ids, script_text)
         user_message = self._build_batch_user_message(script_data, batch, batch_num)
         
         try:
@@ -283,79 +360,74 @@ class Step5aVideoSequencerV2:
             
         except Exception as e:
             logger.error(f"Batch {batch_num} classification failed: {e}")
-            self.console.print(f"[red]✗[/red] Batch {batch_num} failed: {str(e)}")
+            self.console.print(f"[red]âœ—[/red] Batch {batch_num} failed: {str(e)}")
             raise
     
-    def _build_batch_classification_prompt(self) -> str:
-        """Build the system prompt for batch classification."""
-        return """You are a Professional Video Editor AI. Your task is to classify video clips into scenes based on their content.
+    def _build_batch_classification_prompt(self, scene_ids: List[str], script_text: str = "") -> str:
+        """Build the system prompt for batch classification with dynamic scenes."""
+        scene_list = ', '.join([f'"{s}"' for s in scene_ids])
+        scene_names = ', '.join([s.replace('_', ' ').title() for s in scene_ids])
+        
+        # Extract scene descriptions from actual script content
+        scene_descriptions = self._extract_scene_descriptions(script_text, scene_ids)
+        
+        prompt = f"""You are a Professional Video Editor AI. Your task is to classify video clips into scenes based on their content.
 
 ## YOUR TASK
 
 You will receive:
-1. A script divided into 4 scenes (Scene One, Two, Three, Four)
-2. A batch of 10 video clips with digest metadata
+1. A script divided into {len(scene_ids)} scenes ({scene_names})
+2. A batch of video clips with digest metadata (transcription + visual tags)
 
-For each video, determine which scene it best fits into based on:
-- Speech content (quotes from the video)
-- Visual description (what's happening in the video)
-- Location and activities
-- Script scene keywords and narrative
+**CRITICAL PRIORITY ORDER** (match in this order):
+1. **SCRIPT FIRST**: Does the video's speech/transcription match the script scene narrative?
+2. **TRANSCRIPTION**: What keywords appear in the spoken audio?
+3. **VISUALS**: What is shown in the video? (lowest priority)
 
-## SCENE DESCRIPTIONS
+Always prioritize script alignment and transcription over visual content alone.
 
-**Scene One: Home Life & Preparation**
-- Keywords: home, house, bedroom, living room, packing, organizing, family time
-- Activities: packing boxes, organizing belongings, family conversations, final moments at home
-- Typical speech: discussing moving plans, saying goodbye, organizing logistics
+## SCENE DESCRIPTIONS FROM SCRIPT
 
-**Scene Two: The Journey**
-- Keywords: car, road, highway, travel, driving, journey
-- Activities: loading car, driving, road views, transition between locations
-- Typical speech: travel conversations, observations during the drive
-
-**Scene Three: Arrival & New Place**
-- Keywords: new place, apartment, dorm, university, campus, moving in
-- Activities: unloading, first impressions, exploring new space, setting up
-- Typical speech: reactions to new place, planning where things go
-
-**Scene Four: Settling In & Reflection**
-- Keywords: unpacking, arranging, decorating, final setup, reflection
-- Activities: organizing new space, putting things in place, personal moments
-- Typical speech: reflections on the move, future plans, emotional moments
+{scene_descriptions}
 
 ## OUTPUT FORMAT
 
 Return ONLY valid JSON in this exact format:
 
 ```json
-{
+{{
   "classifications": [
-    {
-      "video_id": "VID-xxx",
+    {{
+      "video_id": "20260107_181500",
       "scene": "scene_one",
       "confidence": "high",
       "reasoning": "Brief explanation of why this video fits this scene"
-    }
+    }}
   ]
-}
+}}
 ```
 
 ## CLASSIFICATION RULES
 
-1. **scene** must be ONE of: "scene_one", "scene_two", "scene_three", "scene_four"
-2. **confidence** must be ONE of: "high", "medium", "low"
-3. **reasoning** should be concise (1-2 sentences max)
-4. Every video must be classified - no skipping
-5. Use speech quotes and visual activities as primary evidence
-6. If a video doesn't clearly fit any scene, classify it to the most likely scene with "low" confidence
+1. **video_id**: Use the EXACT video ID from the input (e.g., "20260107_181500"). DO NOT use placeholders like "VID-xxx"
+2. **scene** must be ONE of: {scene_list}
+3. **confidence** must be ONE of: "high", "medium", "low"
+4. **reasoning** should be concise (1-2 sentences max)
+5. Every video must be classified - no skipping
+6. Use speech quotes and visual activities as primary evidence
+7. If a video doesn't clearly fit any scene, classify it to the most likely scene with "low" confidence
 
 ## CRITICAL RULES
 
 - Classify ALL videos in the batch
+- Use the EXACT video_id provided in the input (e.g., "20260107_181500") - never make up IDs or use placeholders
 - Be decisive - every video goes to exactly ONE scene
 - Use "low" confidence if uncertain, but still make a classification
+- **STRICT NO REPETITION**: Each video_id must appear EXACTLY ONCE in classifications
+- **A-ROLL vs B-ROLL**: Main narrative videos (A-roll) should be classified to their primary scene. Do NOT duplicate the same video across multiple scenes
 - Return ONLY the JSON object, nothing else"""
+        
+        return prompt
     
     def _build_batch_user_message(
         self, 
@@ -363,7 +435,7 @@ Return ONLY valid JSON in this exact format:
         batch: List[Dict[str, Any]], 
         batch_num: int
     ) -> str:
-        """Build the user message for batch classification."""
+        """Build the user message with full compressed metadata."""
         message_parts = []
         
         # Add script context
@@ -375,49 +447,38 @@ Return ONLY valid JSON in this exact format:
         # Add batch info
         message_parts.append(f"## BATCH {batch_num} - {len(batch)} VIDEOS\n\n")
         
-        # Add each video digest
-        for i, digest in enumerate(batch, 1):
-            video_id = digest.get('video_id', 'unknown')
+        # Add each video's compressed metadata
+        for i, compressed in enumerate(batch, 1):
+            video_id = compressed.get('video_id', 'unknown')
+            duration = compressed.get('duration_seconds', 0)
             
-            message_parts.append(f"### Video {i}: {video_id}\n\n")
+            message_parts.append(f"### Video {i}: {video_id} ({duration:.1f}s)\n\n")
             
-            # Speech
-            speech = digest.get('speech', {})
-            if speech.get('has_speech'):
-                quotes = speech.get('quotes', [])
-                if quotes:
-                    message_parts.append(f"**Speech:** {len(quotes)} quotes\n")
-                    for quote in quotes[:4]:  # First 4 quotes
-                        message_parts.append(f"  - \"{quote}\"\n")
-                else:
-                    message_parts.append("**Speech:** Has speech but no quotes extracted\n")
+            # Full transcription text
+            transcription = compressed.get('transcription', {})
+            full_text = transcription.get('text', '')
+            if full_text:
+                # Limit to first 400 chars to avoid token overflow
+                text_preview = full_text[:400] + "..." if len(full_text) > 400 else full_text
+                message_parts.append(f"**Full Transcription:**\n{text_preview}\n\n")
             else:
-                message_parts.append("**Speech:** No speech detected\n")
+                message_parts.append("**Transcription:** No speech\n\n")
+            
+            # Visual segments (timeline)
+            visual_segments = compressed.get('visual_segments', [])
+            if visual_segments:
+                message_parts.append(f"**Visual Timeline:** {len(visual_segments)} segments\n")
+                # Show first 3 segments with timestamps
+                for seg in visual_segments[:3]:
+                    timestamp = seg.get('timestamp', 0)
+                    tags = ', '.join(seg.get('tags', [])[:5])
+                    message_parts.append(f"  [{timestamp:.1f}s] {tags}\n")
+                if len(visual_segments) > 3:
+                    message_parts.append(f"  ... and {len(visual_segments) - 3} more segments\n")
+            else:
+                message_parts.append("**Visual Timeline:** No segments\n")
             
             message_parts.append("\n")
-            
-            # Visual
-            visual = digest.get('visual', {})
-            primary_desc = visual.get('primary_description', 'No description')
-            locations = visual.get('location', [])
-            activities = visual.get('activities', [])
-            
-            message_parts.append(f"**Visual Description:** {primary_desc}\n")
-            
-            if locations:
-                message_parts.append(f"**Locations:** {', '.join(locations[:3])}\n")
-            
-            if activities:
-                message_parts.append(f"**Activities:** {activities[0]}\n")
-                if len(activities) > 1:
-                    message_parts.append(f"  Additional: {activities[1]}\n")
-            
-            message_parts.append("\n")
-            
-            # Technical
-            technical = digest.get('technical', {})
-            quality = technical.get('overall_quality', 'unknown')
-            message_parts.append(f"**Quality:** {quality}\n")
             
             message_parts.append("\n---\n\n")
         
@@ -456,16 +517,17 @@ Return ONLY valid JSON in this exact format:
         # Call LLM for global refinement
         refined = self._refine_classifications(script_data, all_classifications, digest_lookup)
         
-        # Group by scene
-        by_scene = {
-            'scene_one': [],
-            'scene_two': [],
-            'scene_three': [],
-            'scene_four': []
-        }
+        # Get dynamic scene IDs
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        
+        # Group by scene (dynamic)
+        by_scene = {scene_id: [] for scene_id in scene_ids}
         
         for classification in refined.get('refined_classifications', []):
-            scene = classification.get('scene', 'scene_one')
+            scene = classification.get('scene', scene_ids[0])
+            # Handle unknown scenes by assigning to first scene
+            if scene not in by_scene:
+                scene = scene_ids[0]
             by_scene[scene].append(classification)
         
         # Print refinement stats
@@ -480,7 +542,11 @@ Return ONLY valid JSON in this exact format:
         digest_lookup: Dict[str, Dict[str, Any]]
     ) -> Dict[str, Any]:
         """Call LLM to refine all classifications."""
-        prompt = self._build_refinement_prompt()
+        # Get dynamic scene IDs and script text
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        script_text = script_data.get('condensed_text', '') if script_data else ''
+        
+        prompt = self._build_refinement_prompt(scene_ids, script_text)
         user_message = self._build_refinement_user_message(script_data, classifications, digest_lookup)
         
         try:
@@ -524,13 +590,16 @@ Return ONLY valid JSON in this exact format:
             
         except Exception as e:
             logger.error(f"Global refinement failed: {e}")
-            self.console.print(f"[red]✗[/red] Refinement failed: {str(e)}")
+            self.console.print(f"[red]âœ—[/red] Refinement failed: {str(e)}")
             # Return original classifications if refinement fails
             return {"refined_classifications": classifications}
     
-    def _build_refinement_prompt(self) -> str:
-        """Build the system prompt for global refinement."""
-        return """You are a Senior Video Editor reviewing scene classifications. Your task is to fix any misclassified videos that ended up in the wrong scene due to batch processing.
+    def _build_refinement_prompt(self, scene_ids: List[str], script_text: str = "") -> str:
+        """Build the system prompt for global refinement with dynamic scenes."""
+        scene_list = ', '.join([f'"{s}"' for s in scene_ids])
+        scene_descriptions = self._extract_scene_descriptions(script_text, scene_ids)
+        
+        return f"""You are a Senior Video Editor reviewing scene classifications. Your task is to fix any misclassified videos.
 
 ## CONTEXT
 
@@ -543,61 +612,51 @@ Videos were classified in separate batches, which can lead to inconsistencies:
 
 Review ALL classifications and make corrections where needed. Focus on:
 
-1. **Chronological Flow**: Home scenes should come before journey, journey before arrival, arrival before settling
-2. **Content Consistency**: Videos with similar locations/activities should be in the same scene
+1. **Script Alignment**: Match videos to the script scenes based on speech/transcription content
+2. **Content Consistency**: Videos with similar speech/activities should be in the same scene
 3. **Low Confidence**: Review all "low" confidence classifications carefully
-4. **Cross-Batch Issues**: Look for patterns where batch boundaries caused wrong classifications
 
-## SCENE DESCRIPTIONS
+## SCENE DESCRIPTIONS FROM SCRIPT
 
-**Scene One: Home Life & Preparation**
-- Home, house, bedroom, packing, family time, organizing
-- Should come FIRST chronologically
+{scene_descriptions}
 
-**Scene Two: The Journey**
-- Car, road, driving, travel, loading vehicle
-- Should come SECOND after home scenes
+## VALID SCENES
 
-**Scene Three: Arrival & New Place**
-- New place, apartment, dorm, first impressions, exploring
-- Should come THIRD after journey
-
-**Scene Four: Settling In & Reflection**
-- Unpacking, arranging, decorating, reflection, future plans
-- Should come LAST
+Only use these scene IDs: {scene_list}
 
 ## OUTPUT FORMAT
 
 Return ONLY valid JSON:
 
 ```json
-{
+{{
   "changes_made": [
-    {
-      "video_id": "VID-xxx",
+    {{
+      "video_id": "20260107_181500",
       "old_scene": "scene_two",
       "new_scene": "scene_one",
       "reason": "Brief explanation"
-    }
+    }}
   ],
   "refined_classifications": [
-    {
-      "video_id": "VID-xxx",
+    {{
+      "video_id": "20260107_181500",
       "scene": "scene_one",
       "confidence": "high",
       "reasoning": "Updated reasoning if changed"
-    }
+    }}
   ]
-}
+}}
 ```
 
 ## RULES
 
 1. If no changes needed, return empty "changes_made" array
 2. Every video must appear in "refined_classifications"
-3. Use the digest metadata provided to verify your decisions
-4. Be conservative - only change classifications when there's clear evidence
-5. Prioritize chronological flow and content consistency"""
+3. **scene** must be ONE of: {scene_list}
+4. Use the digest metadata provided to verify your decisions
+5. Be conservative - only change classifications when there's clear evidence
+6. Match speech/transcription to script content as primary evidence"""
     
     def _build_refinement_user_message(
         self,
@@ -622,9 +681,12 @@ Return ONLY valid JSON:
                 by_scene[scene] = []
             by_scene[scene].append(c)
         
+        # Extract dynamic scene IDs
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        
         # Show current distribution
         message_parts.append("## CURRENT CLASSIFICATION DISTRIBUTION\n\n")
-        for scene in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
+        for scene in scene_ids:
             count = len(by_scene.get(scene, []))
             message_parts.append(f"**{scene}**: {count} videos\n")
         message_parts.append("\n")
@@ -632,7 +694,7 @@ Return ONLY valid JSON:
         # Add all classifications with key digest info
         message_parts.append("## ALL CLASSIFICATIONS\n\n")
         
-        for scene in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
+        for scene in scene_ids:
             videos = by_scene.get(scene, [])
             if not videos:
                 continue
@@ -647,18 +709,21 @@ Return ONLY valid JSON:
                 message_parts.append(f"**{video_id}** (confidence: {confidence})\n")
                 message_parts.append(f"  Classification: {reasoning}\n")
                 
-                # Add key digest info
-                digest = digest_lookup.get(video_id)
-                if digest:
-                    speech = digest.get('speech', {})
-                    if speech.get('has_speech') and speech.get('quotes'):
-                        first_quote = speech['quotes'][0]
-                        message_parts.append(f"  Speech: \"{first_quote[:60]}...\"\n")
+                # Add key compressed metadata info
+                compressed = digest_lookup.get(video_id)
+                if compressed:
+                    # Show transcription snippet
+                    transcription = compressed.get('transcription', {})
+                    text = transcription.get('text', '')
+                    if text:
+                        snippet = text[:80] + "..." if len(text) > 80 else text
+                        message_parts.append(f"  Speech: \"{snippet}\"\n")
                     
-                    visual = digest.get('visual', {})
-                    activities = visual.get('activities', [])
-                    if activities:
-                        message_parts.append(f"  Activity: {activities[0][:60]}\n")
+                    # Show first visual segment
+                    visual_segments = compressed.get('visual_segments', [])
+                    if visual_segments:
+                        tags = ', '.join(visual_segments[0].get('tags', [])[:4])
+                        message_parts.append(f"  Visual: {tags}\n")
                 
                 message_parts.append("\n")
             
@@ -703,7 +768,9 @@ Return ONLY valid JSON:
         table.add_column("After", style="green")
         table.add_column("Change", style="magenta")
         
-        for scene in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
+        # Get all scenes from both counts
+        all_scenes = sorted(set(list(orig_counts.keys()) + list(refined_counts.keys())))
+        for scene in all_scenes:
             before = orig_counts.get(scene, 0)
             after = refined_counts.get(scene, 0)
             delta = after - before
@@ -711,7 +778,7 @@ Return ONLY valid JSON:
             table.add_row(scene, str(before), str(after), delta_str)
         
         self.console.print(table)
-        self.console.print(f"[green]✓[/green] {changes} videos reclassified")
+        self.console.print(f"[green]âœ“[/green] {changes} videos reclassified")
     
     # ========================================================================
     # PHASE 3: SCENE ORDERING
@@ -732,6 +799,9 @@ Return ONLY valid JSON:
         # Create digest lookup
         digest_lookup = {d['video_id']: d for d in digests}
         
+        # Extract dynamic scene IDs
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        
         # Order each scene
         ordered_sequences = {}
         total_duration = 0
@@ -743,15 +813,15 @@ Return ONLY valid JSON:
             TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
             console=self.console
         ) as progress:
-            task = progress.add_task("[cyan]Ordering scenes...", total=4)
+            task = progress.add_task("[cyan]Ordering scenes...", total=len(scene_ids))
             
-            for scene_name in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
+            for scene_name in scene_ids:
                 progress.update(task, description=f"[cyan]Ordering {scene_name}...")
                 
                 videos = by_scene.get(scene_name, [])
                 
                 if not videos:
-                    self.console.print(f"[yellow]⚠[/yellow] {scene_name}: No videos")
+                    self.console.print(f"[yellow]âš [/yellow] {scene_name}: No videos")
                     ordered_sequences[scene_name] = []
                     progress.advance(task)
                     continue
@@ -763,7 +833,7 @@ Return ONLY valid JSON:
                 scene_duration = sum(d['duration_seconds'] for d in ordered)
                 total_duration += scene_duration
                 
-                self.console.print(f"[green]✓[/green] {scene_name}: {len(ordered)} videos, {scene_duration:.1f}s")
+                self.console.print(f"[green]âœ“[/green] {scene_name}: {len(ordered)} videos, {scene_duration:.1f}s")
                 
                 progress.advance(task)
         
@@ -782,8 +852,9 @@ Return ONLY valid JSON:
         
         # Build sequential timeline
         current_time = 0
-        for scene_name in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
-            scene_videos = ordered_sequences[scene_name]
+        scene_ids = script_data.get('_scene_ids', ['scene_one']) if script_data else ['scene_one']
+        for scene_name in scene_ids:
+            scene_videos = ordered_sequences.get(scene_name, [])
             scene_entries = []
             
             for video_data in scene_videos:
@@ -805,6 +876,9 @@ Return ONLY valid JSON:
                 "duration_seconds": sum(e['duration_seconds'] for e in scene_entries),
                 "videos": [e['video_id'] for e in scene_entries]
             }
+        
+        # Generate B-roll overlays (V2 track)
+        self._add_broll_overlays(edl, digest_lookup)
         
         return edl
     
@@ -935,17 +1009,18 @@ Return ONLY valid JSON:
 
 ```json
 {
-  "ordered_video_ids": ["VID-xxx", "VID-yyy", "VID-zzz"],
+  "ordered_video_ids": ["20260107_181500", "20260107_181713", "20260107_181544"],
   "reasoning": "Brief explanation of the ordering logic (2-3 sentences)"
 }
 ```
 
 ## RULES
 
-1. Include ALL video IDs provided
-2. Each video ID should appear exactly once
-3. Order should be optimal for narrative flow
-4. Reasoning should explain the key ordering decisions"""
+1. Include ALL video IDs provided - use EXACT IDs from the input (e.g., "20260107_181500")
+2. DO NOT use placeholders like "VID-xxx" - copy the exact IDs from the VIDEOS TO ORDER section
+3. Each video ID should appear exactly once
+4. Order should be optimal for narrative flow
+5. Reasoning should explain the key ordering decisions"""
     
     def _build_scene_ordering_user_message(
         self,
@@ -1045,7 +1120,9 @@ Return ONLY valid JSON:
         table.add_column("Duration", style="green")
         
         scenes = edl.get('scenes', {})
-        for scene_name in ['scene_one', 'scene_two', 'scene_three', 'scene_four']:
+        # Get all scene names dynamically
+        scene_names = sorted(scenes.keys())
+        for scene_name in scene_names:
             scene = scenes.get(scene_name, {})
             count = scene.get('video_count', 0)
             duration = scene.get('duration_seconds', 0)
@@ -1056,3 +1133,137 @@ Return ONLY valid JSON:
         table.add_row("[bold]TOTAL[/bold]", f"[bold]{total_videos}[/bold]", f"[bold]{total_duration:.1f}s[/bold]")
         
         self.console.print(table)
+
+
+    def _add_broll_overlays(self, edl, digest_lookup):
+        """Add B-roll overlays on V2 track based on speech-visual matching."""
+        self.console.print("\n[cyan]=== B-ROLL OVERLAY GENERATION ===[/cyan]")
+        
+        # B-roll keyword mapping
+        broll_keywords = {
+            'laptop': ['computer', 'office', 'typing', 'coding'],
+            'computer': ['computer', 'office', 'laptop', 'typing'],
+            'code': ['computer', 'coding', 'typing', 'office'],
+            'coding': ['computer', 'coding', 'typing', 'office'],
+            'editing': ['computer', 'office', 'typing'],
+            'database': ['computer', 'office', 'coding'],
+            'ai': ['computer', 'office'],
+            'system': ['computer', 'office'],
+            'packing': ['bedroom', 'closet', 'organizing'],
+            'organizing': ['bedroom', 'closet', 'storage'],
+            'moving': ['bedroom', 'living_room', 'boxes'],
+            'kitchen': ['kitchen', 'cooking'],
+            'door': ['door', 'entrance'],
+            'cabinet': ['cabinet', 'storage', 'kitchen'],
+        }
+        
+        v1_clips = [c for c in edl['sequence'] if c.get('track', 'V1') == 'V1']
+        all_compressed = list(digest_lookup.values())
+        overlays_added = 0
+        used_broll_ids = set()  # Track which videos already used as B-roll
+        
+        for v1_clip in v1_clips:
+            v1_id = v1_clip['video_id']
+            v1_compressed = digest_lookup.get(v1_id, {})
+            
+            # Get all speech text from speech_timeline segments
+            speech_timeline = v1_compressed.get('speech_timeline', [])
+            speech_texts = [seg.get('text', '') for seg in speech_timeline]
+            speech_text = ' '.join(speech_texts).lower()
+            
+            if not speech_text:
+                continue
+            
+            for keyword, visual_terms in broll_keywords.items():
+                if keyword in speech_text:
+                    self.console.print(f"[green]Found '{keyword}' in {v1_id}[/green]")
+                    best_match = self._find_broll_match(v1_id, visual_terms, all_compressed, used_broll_ids)
+                    
+                    if best_match:
+                        overlay_duration = min(5.0, best_match['duration_seconds'])
+                        
+                        overlay = {
+                            'video_id': best_match['video_id'],
+                            'start_time_seconds': v1_clip['start_time_seconds'] + 1.0,
+                            'duration_seconds': overlay_duration,
+                            'track': 'V2',
+                            'scene': v1_clip['scene'],
+                            'reasoning': f"B-roll overlay for '{keyword}' mentioned in audio"
+                        }
+                        
+                        edl['sequence'].append(overlay)
+                        overlays_added += 1
+                        used_broll_ids.add(best_match['video_id'])  # Mark as used
+                        logger.info(f"Added B-roll: {keyword} -> {best_match['video_id']} over {v1_id}")
+                        break
+        
+        if overlays_added > 0:
+            edl['sequence'].sort(key=lambda x: (x['start_time_seconds'], x.get('track', 'V1')))
+            self.console.print(f"[green]V[/green] Added {overlays_added} B-roll overlays on V2 track")
+        else:
+            self.console.print("[yellow]![/yellow] No B-roll overlays generated")
+    
+    def _find_broll_match(self, exclude_id, visual_terms, all_compressed, used_broll_ids):
+        """Find best B-roll clip matching visual terms from compressed metadata."""
+        candidates = []
+        
+        for compressed in all_compressed:
+            video_id = compressed.get('video_id', '')
+            
+            # Don't use same clip as B-roll over itself
+            if video_id == exclude_id:
+                continue
+            
+            # Don't use videos already used as B-roll
+            if video_id in used_broll_ids:
+                continue
+            
+            # Get all visual information from segments
+            visual_segments = compressed.get('visual_segments', [])
+            all_visual_text = []
+            for seg in visual_segments:
+                # Extract relevant visual descriptors
+                desc = seg.get('description', '')
+                if isinstance(desc, str):
+                    all_visual_text.append(desc.lower())
+                
+                scene = seg.get('scene', {})
+                location = scene.get('location_type', '')
+                if isinstance(location, str):
+                    all_visual_text.append(location.lower())
+                
+                indoor_outdoor = scene.get('indoor_outdoor', '')
+                if isinstance(indoor_outdoor, str):
+                    all_visual_text.append(indoor_outdoor.lower())
+                
+                people = seg.get('people', {})
+                actions = people.get('actions', '')
+                if isinstance(actions, str):
+                    all_visual_text.append(actions.lower())
+                
+                mood = seg.get('mood', '')
+                if isinstance(mood, str):
+                    all_visual_text.append(mood.lower())
+            
+            # Join all visual text for searching
+            visual_text = ' '.join(all_visual_text)
+            
+            # Score based on matching visual terms
+            score = 0
+            for term in visual_terms:
+                # Check if term appears in visual text
+                if term in visual_text:
+                    score += 2
+            
+            if score > 0:
+                candidates.append({
+                    'video_id': video_id,
+                    'score': score,
+                    'duration_seconds': compressed.get('duration_seconds', 5.0)
+                })
+        
+        if not candidates:
+            return None
+        
+        candidates.sort(key=lambda x: x['score'], reverse=True)
+        return candidates[0]
